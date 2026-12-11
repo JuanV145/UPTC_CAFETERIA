@@ -1,0 +1,322 @@
+# API Gateway - Team D (Caddy 2 + caddy-ratelimit).
+# Every value that changes between environments comes from the environment (.env).
+#
+#   {$API_HOST}    -> /api/v1/** : JWT validated by the auth service (forward_auth), identity headers
+#                     injected, routed to each team's VPS (domains in .env).
+#   {$LOGIN_HOST}  -> Keycloak (login pages, OIDC endpoints, JWKS). Admin console restricted by IP.
+#   {$APP_HOST}    -> web app of group D (React SPA + BFF), the public face of the cafeteria.
+
+{
+	admin off
+	order rate_limit before basic_auth
+	servers {
+		# Real client IP behind Cloudflare: trust CF-Connecting-IP only from Cloudflare's ranges.
+		trusted_proxies static {$TRUSTED_PROXIES}
+		trusted_proxies_strict
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+# ---------- snippets ----------
+
+(tls_origin) {
+	# Cloudflare Origin Certificate (SSL mode "Full (strict)").
+	tls /certs/cert.pem /certs/key.pem
+}
+
+(tls_internal) {
+	# Local development: certificate from Caddy's internal CA.
+	tls internal
+}
+
+(only_trusted_proxies) {
+	# The VPS only answers requests relayed by Cloudflare; direct hits to the IP are dropped.
+	@direct not remote_ip {$TRUSTED_PROXIES}
+	abort @direct
+}
+
+(correlation) {
+	# Keep a valid X-Correlation-ID (UUID) or generate one; echo it to the client.
+	@no_correlation not header_regexp X-Correlation-ID ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$
+	request_header @no_correlation X-Correlation-ID {http.request.uuid}
+	# ">" defers the write so it replaces the copy echoed by upstreams instead of duplicating it.
+	header >X-Correlation-ID {http.request.header.X-Correlation-ID}
+}
+
+(strip_spoofable_headers) {
+	# Identity headers are only ever set by the gateway; anything the client sends is discarded.
+	request_header -X-User-ID
+	request_header -X-User-Role
+	request_header -X-User-Client
+	request_header -X-Gateway-Secret
+	request_header X-Real-IP {client_ip}
+}
+
+(authorize) {
+	# The auth service validates the RS256 token and the route policy; on 200 its identity headers
+	# are copied to the upstream request, otherwise its 401/403/404 problem+json goes to the client.
+	forward_auth auth:8090 {
+		uri /internal/verify
+		copy_headers X-User-ID X-User-Role X-User-Client
+	}
+}
+
+(upstream) {
+	# {args[0]} = https://<team domain> from .env. The bearer token is not forwarded: business
+	# services trust X-User-ID / X-User-Role (DEC08) and verify X-Gateway-Secret.
+	reverse_proxy {args[0]} {
+		header_up Host {upstream_hostport}
+		header_up -Authorization
+		header_up X-Gateway-Secret {$GATEWAY_SHARED_SECRET}
+		transport http {
+			dial_timeout 3s
+			response_header_timeout 15s
+		}
+	}
+}
+
+(security_headers) {
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		-Server
+		-Via
+	}
+}
+
+(problem_errors) {
+	# Caddy-generated errors (429, 404, 413, 502, 503, 504...) rendered in the common error format.
+	handle_errors {
+		rewrite * /internal/problem/{err.status_code}
+		import security_headers
+		header >X-Correlation-ID {http.request.header.X-Correlation-ID}
+		reverse_proxy auth:8090 {
+			method GET
+			header_up X-Original-Uri {http.request.orig_uri.path}
+			# Caddy's rate limiter already set the exact Retry-After.
+			header_down -Retry-After
+		}
+	}
+}
+
+# ---------- API Gateway ----------
+
+{$API_HOST} {
+	import tls_{$TLS_MODE}
+	import security_headers
+	import problem_errors
+	log
+
+	request_body {
+		max_size 1MB
+	}
+
+	route {
+		import only_trusted_proxies
+		import correlation
+		import strip_spoofable_headers
+
+		rate_limit {
+			zone api_per_ip {
+				key {client_ip}
+				events {$RATE_LIMIT_API_PER_MINUTE:120}
+				window 1m
+			}
+		}
+
+		# --- Authentication (public) ---
+		handle /api/v1/auth/* {
+			rate_limit {
+				zone auth_per_ip {
+					key {client_ip}
+					events {$RATE_LIMIT_AUTH_PER_MINUTE:20}
+					window 1m
+				}
+			}
+			reverse_proxy auth:8090
+		}
+
+		# --- Authentication (token required) ---
+		handle /api/v1/users/* {
+			import authorize
+			reverse_proxy auth:8090
+		}
+
+		# --- Audit: Keycloak events (ADMIN only) ---
+		handle /api/v1/admin/* {
+			import authorize
+			reverse_proxy auth:8090
+		}
+
+		# --- Team A: Menu ---
+		@menu path /api/v1/products /api/v1/products/*
+		handle @menu {
+			import authorize
+			import upstream {$MENU_UPSTREAM}
+		}
+
+		# --- Team B: Orders ---
+		@orders path /api/v1/orders /api/v1/orders/*
+		handle @orders {
+			import authorize
+			import upstream {$ORDERS_UPSTREAM}
+		}
+
+		# --- Team C: Payments and wallets (POST /payments only for SERVICE tokens) ---
+		@payments path /api/v1/payments /api/v1/payments/* /api/v1/wallets /api/v1/wallets/*
+		handle @payments {
+			import authorize
+			import upstream {$PAYMENTS_UPSTREAM}
+		}
+
+		# --- Team C: Notifications (POST only for SERVICE tokens) ---
+		@notifications path /api/v1/notifications /api/v1/notifications/*
+		handle @notifications {
+			import authorize
+			import upstream {$NOTIFICATIONS_UPSTREAM}
+		}
+
+		# --- Health checks through the gateway (milestone H2) ---
+		handle /health {
+			header Content-Type application/json
+			respond `{"status":"UP","service":"api-gateway"}` 200
+		}
+		handle /health/auth {
+			rewrite * /health
+			reverse_proxy auth:8090
+		}
+		handle /health/menu {
+			rewrite * /health
+			import upstream {$MENU_UPSTREAM}
+		}
+		handle /health/orders {
+			rewrite * /health
+			import upstream {$ORDERS_UPSTREAM}
+		}
+		handle /health/payments {
+			rewrite * /health
+			import upstream {$PAYMENTS_UPSTREAM}
+		}
+		handle /health/notifications {
+			rewrite * /health
+			import upstream {$NOTIFICATIONS_UPSTREAM}
+		}
+
+		# Anything else (including /internal/*) is not published.
+		handle {
+			error 404
+		}
+	}
+}
+
+# ---------- Keycloak (login, OIDC, JWKS) ----------
+
+{$LOGIN_HOST} {
+	import tls_{$TLS_MODE}
+	log
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	route {
+		import only_trusted_proxies
+
+		# Admin console, master realm and the log console (Kibana) only from the allow-listed IPs.
+		@admin_blocked {
+			path /admin /admin/* /realms/master /realms/master/* /logs /logs/*
+			not client_ip {$ADMIN_ALLOWED_IPS:127.0.0.1/32}
+		}
+		error @admin_blocked 403
+
+		# Brute force on the login form and token endpoint (Keycloak also locks accounts).
+		@credential_posts {
+			method POST
+			path /realms/*/login-actions/* /realms/*/protocol/openid-connect/token /logs/internal/security/login
+		}
+		rate_limit @credential_posts {
+			zone kc_credentials_per_ip {
+				key {client_ip}
+				events {$RATE_LIMIT_AUTH_PER_MINUTE:20}
+				window 1m
+			}
+		}
+
+		# Log console: Kibana (profile "observability") served under /logs.
+		@kibana path /logs /logs/*
+		handle @kibana {
+			reverse_proxy kibana:5601
+		}
+
+		# The login host root has nothing to show: send people straight to the login page. The web app
+		# (group D front-end) starts the OIDC flow and brings them back to it once they are signed in.
+		# no-store: Cloudflare must not keep a copy of this redirect.
+		@root path /
+		header @root Cache-Control "no-store"
+		redir @root https://{$APP_HOST}/auth/login?next=/ 302
+
+		# Keycloak marks theme resources as cacheable for 30 days; for our own theme keep it short so
+		# Cloudflare and browsers pick up redesigns quickly.
+		@own_theme path_regexp own_theme ^/resources/[^/]+/login/cafeteria/
+		header @own_theme >Cache-Control "public, max-age=300"
+
+		reverse_proxy keycloak:8080
+	}
+
+	handle_errors {
+		header Content-Type text/plain
+		respond "{err.status_code} {err.status_text}" {err.status_code}
+	}
+}
+
+# ---------- Web app (group D front-end: React SPA + BFF) ----------
+
+{$APP_HOST} {
+	import tls_{$TLS_MODE}
+	log
+	encode zstd gzip
+
+	# The BFF sets its own nosniff / frame / referrer headers; this adds HSTS and a CSP that fits the app
+	# (self-hosted fonts and scripts, data:/blob: images and workers for the Three.js scenes).
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' data: blob:; worker-src 'self' blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+		-Via
+	}
+
+	request_body {
+		max_size 1MB
+	}
+
+	route {
+		import only_trusted_proxies
+		import correlation
+
+		rate_limit {
+			zone app_per_ip {
+				key {client_ip}
+				events {$RATE_LIMIT_APP_PER_MINUTE:300}
+				window 1m
+			}
+		}
+
+		reverse_proxy frontend:8787
+	}
+
+	handle_errors {
+		header Content-Type text/plain
+		respond "{err.status_code} {err.status_text}" {err.status_code}
+	}
+}

@@ -1,0 +1,128 @@
+# Notifications Service in production (Team C VPS).
+#
+#   cp .env.example .env    # and replace every CHANGE_ME
+#   docker compose -f docker-compose.prod.yml --env-file .env --profile tunnel up -d --build
+#   docker compose -f docker-compose.prod.yml --env-file .env --profile caddy  up -d --build
+#
+# Choose ONE mutually exclusive profile:
+#   - `tunnel`: Cloudflare Tunnel (no inbound ports required)
+#   - `caddy`:  Caddy TLS proxy on ports 80/443
+# Port 8084 is never published to the host. See deploy/DEPLOY.md.
+
+name: notifications-prod
+
+services:
+  notifications-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-notifications}
+      POSTGRES_USER: ${POSTGRES_USER:-notifications}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - notifications-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-notifications} -d ${POSTGRES_DB:-notifications}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    networks:
+      - internal
+
+  notifications-service:
+    build: .
+    image: cafeteria/notifications:latest
+    restart: unless-stopped
+    environment:
+      PORT: 8084
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-notifications}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@notifications-db:5432/${POSTGRES_DB:-notifications}}
+      GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET:?GATEWAY_SHARED_SECRET is required}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DB_INIT_MAX_ATTEMPTS: ${DB_INIT_MAX_ATTEMPTS:-8}
+      DB_INIT_BASE_DELAY_SECONDS: ${DB_INIT_BASE_DELAY_SECONDS:-0.5}
+      DB_INIT_MAX_DELAY_SECONDS: ${DB_INIT_MAX_DELAY_SECONDS:-16.0}
+    expose:
+      - "8084"
+    depends_on:
+      notifications-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8084\")}/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    networks:
+      - internal
+      - edge
+
+  # Option A (recommended): Cloudflare Tunnel. Public hostname -> http://notifications-service:8084
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      notifications-service:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    networks:
+      - edge
+
+  # Option B: Caddy TLS reverse proxy (Cloudflare Origin Certificate or ACME).
+  caddy:
+    image: caddy:2-alpine
+    profiles: [caddy]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      # Default empty so compose config succeeds when the `tunnel` profile is active.
+      NOTIFICATIONS_DOMAIN: ${NOTIFICATIONS_DOMAIN:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CERTS_DIR:-./deploy/certs}:/certs:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      notifications-service:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    mem_limit: 128m
+    networks:
+      - edge
+
+networks:
+  # Isolated backend network: only notifications-service reaches notifications-db.
+  internal:
+    internal: true
+  edge: {}
+
+volumes:
+  notifications-db-data:
+  caddy-data:
+  caddy-config:

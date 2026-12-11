@@ -1,0 +1,97 @@
+/* Pantalla de acceso (/ingresar): arte con la taza 3D a la izquierda, formulario a la derecha. */
+.auth{--err:oklch(0.55 0.17 30);position:relative;overflow:hidden;min-height:100vh;min-height:100svh;display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);background:var(--crema);color:var(--tinta)}
+
+.auth__art{--a-bg:#2a1c12;--a-fg:#F7EFE1;--a-accent:#F2C230;position:relative;overflow:hidden;color:var(--a-fg);min-height:100vh;min-height:100svh;
+  background:radial-gradient(60% 50% at 47% 36%, color-mix(in oklch, var(--a-bg) 70%, white) 0%, transparent 72%),radial-gradient(45% 40% at 85% 100%, color-mix(in oklch, var(--a-bg) 85%, white) 0%, transparent 70%),color-mix(in oklch, var(--a-bg) 72%, black)}
+.auth__logo{position:absolute;z-index:3;top:clamp(20px,3vw,34px);left:clamp(20px,3vw,40px);display:block}
+.auth__logo{font-size:clamp(38px,3.4vw,52px);line-height:1}
+.auth__logo .uptc{display:flex}
+.auth__stage{z-index:1}
+.auth__intro{position:absolute;z-index:2;inset:0 6% 12% 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;pointer-events:none;visibility:hidden}
+.auth__intro-logo{font-size:clamp(104px,10.5vw,156px)}
+.auth__intro-logo .uptc__eagle{transform-origin:50% 60%}
+.auth__intro-gloss{position:absolute;inset:0;overflow:hidden;-webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;pointer-events:none}
+.auth__intro-name{display:flex;align-items:center;gap:10px;color:var(--oro);font-family:'Anton',sans-serif;text-transform:uppercase;line-height:1;font-size:clamp(22px,2vw,30px);letter-spacing:.14em}
+.auth__product{position:absolute;z-index:2;left:clamp(20px,3vw,40px);bottom:clamp(86px,9vw,120px);display:flex;flex-direction:column;pointer-events:none;visibility:hidden}
+.auth__product-tag{align-self:flex-start;margin-bottom:12px;padding:5px 14px;border-radius:999px;border:2px solid var(--a-accent);color:var(--a-accent);font-family:'Anton',sans-serif;font-size:clamp(15px,1.2vw,19px);letter-spacing:.06em;text-transform:uppercase}
+.auth__swoosh{width:clamp(150px,13vw,220px);height:auto;margin-top:2px;overflow:visible}
+.auth__swoosh path{fill:none;stroke:var(--a-accent);stroke-width:5;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:1}
+.auth__product-name{font-family:'Anton',sans-serif;text-transform:uppercase;line-height:.92;font-size:clamp(46px,min(6.2vw,9.5vh),108px)}
+.auth__product-price{font-family:'Anton',sans-serif;line-height:1;font-size:clamp(40px,4vw,68px);color:var(--a-accent)}
+.auth__art-title{position:absolute;z-index:2;left:clamp(20px,3vw,40px);bottom:clamp(86px,9vw,120px);margin:0;font-family:'Anton',sans-serif;text-transform:uppercase;line-height:.9;font-size:clamp(48px,min(7.2vw,10.5vh),124px);letter-spacing:-.005em;pointer-events:none;visibility:hidden}
+.auth__art-title em{font-style:normal;color:var(--oro)}
+.auth__art-title .line,.auth__title .line{padding-top:.26em;margin-top:-.26em} /* espacio para las tildes (CAFÉ, REGÍSTRATE) */
+.auth__ribbon .track__icon{display:inline-flex;align-items:center;margin-right:.45em;flex:none}
+.auth__ribbon .track__icon svg{width:1.15em;height:1.15em}
+.auth__ribbon{position:absolute;z-index:2;left:-10%;width:120%;bottom:clamp(22px,2.6vw,34px);transform:rotate(-2.5deg);overflow:hidden;white-space:nowrap;background:var(--oro);color:var(--espresso);font-family:'Anton',sans-serif;text-transform:uppercase;font-size:clamp(16px,1.4vw,22px);padding:8px 0;box-shadow:0 14px 30px oklch(0 0 0 / .25)}
+
+.auth__panel{display:flex;flex-direction:column;justify-content:center;width:100%;max-width:520px;margin:0 auto;padding:clamp(28px,5vw,72px) var(--gutter)}
+.auth__back{align-self:flex-start;display:inline-flex;align-items:center;gap:8px;font-weight:800;font-size:14px;color:var(--tinta-suave);text-decoration:none;padding:8px 14px 8px 10px;margin-left:-10px;border-radius:999px;transition:background .3s,color .3s}
+.auth__back:hover{background:var(--crema-2);color:var(--tinta)}
+.auth__brand{display:flex;align-items:center;gap:10px;margin:clamp(28px,6vh,64px) 0 18px;font-weight:800;font-size:15px;color:var(--cafe)}
+.auth__brand-mark{position:relative;display:flex;border-radius:999px;overflow:hidden}
+.auth__brand-shine,.auth__intro-shine{position:absolute;inset:0;background:linear-gradient(105deg,oklch(1 0 0 / 0) 30%,oklch(1 0 0 / .75) 50%,oklch(1 0 0 / 0) 70%);opacity:0;pointer-events:none}
+.auth__title{margin:0;font-family:'Anton',sans-serif;font-weight:400;text-transform:uppercase;line-height:.92;font-size:clamp(52px,5.4vw,88px)}
+.auth__sub{margin:14px 0 0;font-size:clamp(15px,1.1vw,17px);line-height:1.55;color:var(--tinta-suave);max-width:42ch}
+
+.auth__switch{position:relative;display:grid;grid-template-columns:1fr 1fr;margin-top:30px;padding:5px;border-radius:999px;background:var(--crema-2)}
+.auth__switch button{position:relative;z-index:1;border:0;background:none;font:inherit;font-weight:800;font-size:15px;color:var(--tinta-suave);padding:12px 10px;border-radius:999px;cursor:pointer;transition:color .4s var(--ease-out)}
+.auth__switch button[aria-pressed="true"]{color:var(--crema)}
+.auth__switch-bg{position:absolute;top:5px;bottom:5px;left:5px;width:calc(50% - 5px);border-radius:999px;background:var(--espresso);transition:transform .6s var(--ease-out);box-shadow:0 8px 18px oklch(0.205 0.018 55 / .25)}
+.auth__switch[data-mode="registro"] .auth__switch-bg{transform:translateX(100%)}
+
+.auth__actions{display:flex;flex-direction:column;gap:14px;margin-top:28px}
+.auth__actions .auth__submit{margin-top:0}
+.auth__secure{display:flex;gap:12px;align-items:flex-start;margin:0;padding:14px 16px;border-radius:16px;background:var(--papel);border:1px solid var(--crema-2);color:var(--tinta-suave);font-size:13.5px;line-height:1.5}
+.auth__secure i{display:flex;flex:none;margin-top:1px;color:var(--cafe)}
+.auth__error{margin:0;display:flex;align-items:center;gap:9px;padding:9px 14px;border-radius:12px;background:oklch(0.95 0.035 30);color:oklch(0.45 0.15 30);font-weight:700;font-size:13.5px;line-height:1.4;overflow:hidden}
+.auth__error svg{flex:none;color:var(--err)}
+.auth__error[hidden]{display:none}
+.auth__submit{width:100%;margin-top:6px;min-height:60px;transition:transform .45s var(--ease-out),box-shadow .45s var(--ease-out),background .3s}
+.auth__submit:not(:disabled):hover{transform:translateY(-3px);box-shadow:0 18px 34px oklch(0.205 0.018 55 / .28)}
+.auth__submit:not(:disabled):active{transform:translateY(0) scale(.97);box-shadow:none}
+.auth__submit:hover svg.arrow{transform:translateX(6px)}
+.auth__submit:disabled{opacity:.7;cursor:progress}
+.auth__fine{display:flex;flex-direction:column;gap:8px;margin:26px 0 0;font-size:14px;color:var(--tinta-suave)}
+.auth__fine button{border:0;background:none;padding:0;font:inherit;font-weight:800;color:var(--cafe);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.auth__fine > span:last-child{font-size:13px;opacity:.8}
+.auth__done .auth__submit{margin-top:28px}
+
+/* sesión abierta en la barra */
+.nav__user{display:flex;align-items:center;gap:8px}
+.nav__user .btn--login{cursor:default}
+.nav__logout{border:0;background:none;color:var(--crema-2);font:inherit;font-weight:700;font-size:14px;padding:10px 12px;border-radius:999px;cursor:pointer}
+.nav__logout:hover{color:var(--oro);background:oklch(1 0 0 / .06)}
+
+@media (max-width: 900px){
+  .auth{grid-template-columns:1fr}
+  .auth__art{margin:10px 10px 0;min-height:360px;height:52svh;border-radius:22px}
+  .auth__curve{display:none}
+      .auth__swoosh{width:130px}
+  .auth__art-title{font-size:clamp(40px,11vw,68px);bottom:64px}
+  .auth__product{bottom:64px}
+  .auth__product-name{font-size:clamp(40px,11vw,64px)}
+  .auth__product-price{font-size:clamp(24px,6vw,34px)}
+  .auth__product-tag{margin-bottom:8px}
+
+  .auth__panel{padding-top:20px;padding-bottom:48px}
+  .auth__brand{margin-top:14px}
+  .auth__title{font-size:clamp(46px,13vw,64px)}
+  .nav__logout{display:none}
+}
+.footer__link{border:0;background:none;padding:0;font:inherit;color:var(--crema);cursor:pointer;text-align:left}
+.footer__link:hover{color:var(--oro)}
+
+/* salida al ingresar: cortina de café que cruza detrás del capuchino */
+.exit{position:fixed;inset:0;z-index:400;pointer-events:none}
+.exit__wipe{position:absolute;inset:0;background:radial-gradient(60% 60% at 30% 50%, oklch(0.36 0.06 55) 0%, transparent 70%),var(--espresso);box-shadow:inset -6px 0 0 var(--oro)}
+.exit__cup{position:absolute;object-fit:contain;filter:drop-shadow(0 30px 40px oklch(0 0 0 / .45));will-change:transform}
+.auth{transform-origin:50% 50%}
+
+/* curva crema que separa los paneles, flechas de la vitrina y manchas suaves del panel derecho */
+.auth__curve{position:absolute;z-index:3;top:0;right:-1px;height:100%;width:clamp(56px,6vw,110px);pointer-events:none}
+.auth__curve path{fill:var(--crema)}
+.auth::before,.auth::after{content:"";position:absolute;z-index:0;border-radius:50%;pointer-events:none;background:radial-gradient(closest-side,oklch(0.9 0.07 80 / .55),transparent)}
+.auth::before{width:520px;height:520px;right:-180px;top:-200px}
+.auth::after{width:460px;height:460px;right:-120px;bottom:-220px}
+.auth__panel{position:relative;z-index:1}

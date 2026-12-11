@@ -1,0 +1,429 @@
+/* ==========================================================================
+   Cafetería UPTC - Keycloak login theme
+   Same visual language as the web app (frontend/): espresso and crema with UPTC
+   gold as the accent, Anton for headlines (uppercase) and Manrope for text,
+   pill buttons and the slanted gold ribbon. Fonts are self-hosted (SIL OFL).
+   ========================================================================== */
+
+@font-face {
+  font-family: "Anton";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/anton-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("../fonts/manrope-latin-wght-normal.woff2") format("woff2-variations"),
+    url("../fonts/manrope-latin-wght-normal.woff2") format("woff2");
+}
+
+:root {
+  --espresso: oklch(0.205 0.018 55);
+  --espresso-2: oklch(0.27 0.022 55);
+  --espresso-3: oklch(0.36 0.025 55);
+  --crema: oklch(0.955 0.022 80);
+  --crema-2: oklch(0.905 0.035 78);
+  --papel: oklch(0.985 0.01 85);
+  --oro: oklch(0.86 0.165 85);
+  --cafe: oklch(0.42 0.09 50);
+  --tinta: oklch(0.205 0.018 55);
+  --tinta-suave: oklch(0.45 0.03 55);
+  --danger: oklch(0.45 0.15 30);
+  --danger-bg: oklch(0.95 0.035 30);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --display: "Anton", "Impact", sans-serif;
+  --sans: "Manrope", system-ui, "Segoe UI", sans-serif;
+}
+
+/* ---------- reset of the inherited PatternFly page chrome ---------- */
+html.login-pf,
+html.login-pf body,
+.cafe-body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--crema);
+  color: var(--tinta);
+  font-family: var(--sans);
+  font-size: 15px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.cafe-body * { box-sizing: border-box; }
+.cafe-body :focus-visible { outline: 3px solid var(--oro); outline-offset: 3px; border-radius: 12px; }
+
+.cafe-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100svh;
+  align-items: start;
+}
+
+/* ==========================================================================
+   Art panel (same as /ingresar in the web app)
+   ========================================================================== */
+.cafe-hero {
+  --a-bg: #2a1c12;
+  --a-fg: #f7efe1;
+  --a-accent: #f2c230;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100svh;
+  overflow: hidden;
+  color: var(--a-fg);
+  background:
+    radial-gradient(60% 50% at 47% 36%, color-mix(in oklch, var(--a-bg) 70%, white) 0%, transparent 72%),
+    radial-gradient(45% 40% at 85% 100%, color-mix(in oklch, var(--a-bg) 85%, white) 0%, transparent 70%),
+    color-mix(in oklch, var(--a-bg) 72%, black);
+}
+
+/* fine grain so the dark surface feels like paper, not plastic */
+.cafe-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.16;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E");
+  pointer-events: none;
+}
+
+.cafe-hero > * { position: absolute; z-index: 2; }
+
+.cafe-hero__logo {
+  top: clamp(20px, 3vw, 34px);
+  left: clamp(20px, 3vw, 40px);
+  width: clamp(120px, 11vw, 176px);
+  height: auto;
+}
+
+.cafe-hero__title {
+  left: clamp(20px, 3vw, 40px);
+  bottom: clamp(86px, 9vw, 120px);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--display);
+  font-weight: 400;
+  text-transform: uppercase;
+  line-height: 0.92;
+  letter-spacing: -0.005em;
+  font-size: clamp(48px, min(7.2vw, 10.5vh), 124px);
+}
+
+.cafe-hero__title em { font-style: normal; color: var(--oro); }
+
+.cafe-hero__tag {
+  top: clamp(26px, 3.4vw, 44px);
+  right: clamp(20px, 3vw, 40px);
+  padding: 5px 14px;
+  border: 2px solid var(--a-accent);
+  border-radius: 999px;
+  font-family: var(--display);
+  font-size: clamp(14px, 1.2vw, 19px);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--a-accent);
+}
+
+/* slanted gold ribbon with a slow marquee */
+.cafe-ribbon {
+  left: -10%;
+  width: 120%;
+  bottom: clamp(22px, 2.6vw, 34px);
+  overflow: hidden;
+  white-space: nowrap;
+  transform: rotate(-2.5deg);
+  padding: 8px 0;
+  background: var(--oro);
+  color: var(--espresso);
+  font-family: var(--display);
+  font-size: clamp(16px, 1.4vw, 22px);
+  text-transform: uppercase;
+  box-shadow: 0 14px 30px oklch(0 0 0 / 0.25);
+}
+
+.cafe-ribbon__track { display: inline-flex; animation: cafe-marquee 28s linear infinite; }
+.cafe-ribbon__track span { flex: none; padding-right: 0.6em; white-space: pre; }
+@keyframes cafe-marquee { to { transform: translateX(-50%); } }
+
+/* ==========================================================================
+   Panel: the form
+   ========================================================================== */
+.cafe-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: clamp(28px, 5vw, 72px) clamp(16px, 4vw, 64px);
+}
+
+.cafe-login { width: 100%; }
+
+.cafe-brand { margin: 0 0 18px; padding: 0; background: none; }
+
+#kc-header-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0;
+  color: var(--cafe);
+  text-transform: none;
+  white-space: normal;
+}
+
+.cafe-brand__mark { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 999px; background: var(--espresso); }
+.cafe-brand__mark svg { width: 20px; height: 20px; fill: var(--oro); stroke: var(--oro); stroke-width: 2; stroke-linecap: round; }
+.cafe-brand__mark svg path:not(:first-child) { stroke: var(--crema); }
+
+/* the card keeps Keycloak's markup but is drawn flat, directly on the crema background */
+.cafe-card.card-pf,
+.cafe-card {
+  margin: 0;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.cafe-card header { position: relative; margin-bottom: 18px; border: 0; padding: 0; }
+
+#kc-page-title {
+  margin: 0;
+  padding-right: 64px;
+  font-family: var(--display);
+  font-size: clamp(46px, 5vw, 76px);
+  font-weight: 400;
+  line-height: 0.95;
+  text-transform: uppercase;
+  color: var(--tinta);
+  text-align: left;
+}
+
+/* language switcher */
+#kc-locale { position: absolute; top: 4px; right: 0; z-index: 2; }
+#kc-locale-wrapper { position: relative; }
+#kc-current-locale-link {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--crema-2);
+  font: 800 11px/1.4 var(--sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--tinta-suave);
+  cursor: pointer;
+}
+#kc-current-locale-link:hover { color: var(--tinta); }
+#language-switch1 {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  display: none;
+  min-width: 140px;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border: 1px solid var(--crema-2);
+  border-radius: 14px;
+  background: var(--papel);
+  box-shadow: 0 12px 24px oklch(0.205 0.018 55 / 0.15);
+}
+#kc-locale-dropdown:hover #language-switch1,
+#kc-current-locale-link[aria-expanded="true"] + #language-switch1 { display: block; }
+#language-switch1 a {
+  display: block;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--tinta);
+  text-decoration: none;
+}
+#language-switch1 a:hover { background: var(--crema); }
+
+/* ---------- form ---------- */
+.cafe-card .form-group,
+.cafe-card .pf-c-form__group { margin: 0 0 16px; }
+
+/* PatternFly 3 grid columns inside the card behave as plain blocks */
+.cafe-card [class*="col-"] { float: none; width: 100%; padding: 0; }
+.cafe-card .form-group > div:first-child { margin-bottom: 6px; font-size: 13px; font-weight: 800; color: var(--cafe); }
+
+.cafe-card label,
+.cafe-card .pf-c-form__label,
+.cafe-card .pf-c-form__label-text,
+.cafe-card .control-label {
+  display: inline-block;
+  margin: 0 3px 0 0;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--tinta-suave);
+}
+
+/* "* Campos obligatorios" above the page title */
+.cafe-card header .subtitle { display: block; margin-bottom: 12px; text-align: left; }
+.cafe-card header .col-md-10 { padding-top: 2px; }
+
+.cafe-card .pf-c-form-control,
+.cafe-card input[type="text"],
+.cafe-card input[type="email"],
+.cafe-card input[type="password"] {
+  width: 100%;
+  height: 52px;
+  padding: 0 18px;
+  border: 2px solid var(--crema-2);
+  border-radius: 16px;
+  background: var(--papel);
+  font: 600 15px/1.2 var(--sans);
+  color: var(--tinta);
+  box-shadow: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.cafe-card .pf-c-form-control:hover { border-color: var(--espresso-3); }
+
+.cafe-card .pf-c-form-control:focus,
+.cafe-card input:focus {
+  outline: none;
+  border-color: var(--espresso);
+  box-shadow: 0 0 0 4px oklch(0.86 0.165 85 / 0.45);
+}
+
+.cafe-card .pf-c-form-control[aria-invalid="true"] { border-color: var(--danger); }
+
+/* password field with the eye button */
+.cafe-card .pf-c-input-group { display: flex; background: transparent; }
+.cafe-card .pf-c-input-group .pf-c-form-control { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.cafe-card .pf-c-button.pf-m-control {
+  width: 54px;
+  border: 2px solid var(--crema-2);
+  border-left: 0;
+  border-radius: 0 16px 16px 0;
+  background: var(--papel);
+  color: var(--tinta-suave);
+}
+.cafe-card .pf-c-button.pf-m-control::after { display: none; }
+.cafe-card .pf-c-button.pf-m-control:hover { color: var(--tinta); }
+
+/* field errors and required marks */
+.cafe-card .pf-c-form__helper-text,
+.cafe-card .kc-feedback-text,
+.cafe-card span[id^="input-error"] { display: block; margin-top: 6px; font-size: 12.5px; font-weight: 700; color: var(--danger); }
+.cafe-card .required { color: var(--cafe); }
+.cafe-card .subtitle { font-size: 12px; color: var(--tinta-suave); }
+
+/* ---------- buttons ---------- */
+#kc-form-buttons { margin-top: 22px; }
+
+.cafe-card .pf-c-button.pf-m-primary,
+.cafe-card input[type="submit"] {
+  width: 100%;
+  min-height: 60px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--espresso);
+  font: 800 17px/1 var(--sans);
+  color: var(--crema);
+  cursor: pointer;
+  transition: transform 0.45s var(--ease-out), box-shadow 0.45s var(--ease-out), background 0.3s;
+}
+
+.cafe-card .pf-c-button.pf-m-primary:hover,
+.cafe-card input[type="submit"]:hover { transform: translateY(-3px); box-shadow: 0 18px 34px oklch(0.205 0.018 55 / 0.28); }
+.cafe-card .pf-c-button.pf-m-primary:active,
+.cafe-card input[type="submit"]:active { transform: translateY(0) scale(0.97); box-shadow: none; }
+
+/* ---------- options, links, sign-up ---------- */
+#kc-form-options,
+.login-pf-settings { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
+
+.cafe-card a { color: var(--cafe); font-weight: 800; text-decoration: underline; text-underline-offset: 3px; }
+.cafe-card a:hover { color: var(--tinta); }
+
+#kc-info,
+.login-pf-signup {
+  margin: 26px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 14px;
+  text-align: left;
+  color: var(--tinta-suave);
+}
+
+#kc-registration span a { margin-left: 4px; }
+
+/* ---------- alerts ---------- */
+.cafe-card .pf-c-alert,
+.cafe-card .alert-error,
+.cafe-card .alert-warning,
+.cafe-card .alert-success,
+.cafe-card .alert-info {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  font-size: 13.5px;
+  font-weight: 700;
+  box-shadow: none;
+}
+.cafe-card .alert-error   { background: var(--danger-bg); color: var(--danger); }
+.cafe-card .alert-warning { background: oklch(0.95 0.07 90); color: oklch(0.42 0.09 75); }
+.cafe-card .alert-success { background: oklch(0.94 0.05 150); color: oklch(0.38 0.09 150); }
+.cafe-card .alert-info    { background: var(--papel); color: var(--tinta-suave); }
+.cafe-card .pf-c-alert__icon { line-height: 1.4; }
+.cafe-card .pf-c-alert__title { margin: 0; font-weight: 700; font-size: 13.5px; color: inherit; }
+
+/* restart-login chip shown after the username step */
+#kc-username { display: flex; align-items: center; gap: 8px; }
+#kc-attempted-username { margin: 0; font-weight: 800; color: var(--tinta); }
+
+.cafe-legal {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 26px 0 0;
+  padding: 14px 16px;
+  border: 1px solid var(--crema-2);
+  border-radius: 16px;
+  background: var(--papel);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--tinta-suave);
+}
+
+/* ==========================================================================
+   Responsive
+   ========================================================================== */
+@media (max-width: 960px) {
+  .cafe-shell { grid-template-columns: 1fr; }
+  .cafe-hero { position: relative; height: 190px; }
+  .cafe-hero__logo { width: 104px; }
+  .cafe-hero__tag { display: none; }
+  .cafe-hero__title { bottom: 56px; font-size: 40px; flex-direction: row; gap: 0.3em; }
+  .cafe-ribbon { bottom: 14px; font-size: 14px; padding: 5px 0; }
+  .cafe-panel { padding: 28px 16px 40px; justify-content: flex-start; }
+  #kc-page-title { font-size: 46px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cafe-ribbon__track { animation: none; }
+  .cafe-card .pf-c-button.pf-m-primary,
+  .cafe-card input[type="submit"] { transition: none; }
+}

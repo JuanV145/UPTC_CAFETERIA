@@ -1,0 +1,33 @@
+# Local development override: TLS from Caddy's internal CA and a mock upstream that echoes the
+# identity headers the gateway injects (stands in for teams A, B and C).
+#   docker compose --env-file .env.dev -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+
+services:
+  caddy:
+    volumes: !override
+      - caddy-data:/data
+      - caddy-config:/config
+
+  keycloak:
+    environment:
+      # Edit the login theme and reload the page without restarting Keycloak.
+      KC_SPI_THEME__CACHE_THEMES: "false"
+      KC_SPI_THEME__CACHE_TEMPLATES: "false"
+      KC_SPI_THEME__STATIC_MAX_AGE: "-1"
+
+  mock-upstream:
+    image: caddy:2.10
+    command: ["caddy", "run", "--adapter", "caddyfile", "--config", "/etc/caddy/Caddyfile"]
+    configs:
+      - source: mock_caddyfile
+        target: /etc/caddy/Caddyfile
+    networks: [platform]
+
+configs:
+  mock_caddyfile:
+    content: |
+      :8080 {
+        header Content-Type application/json
+        respond /health `{"status":"UP","service":"mock-upstream"}` 200
+        respond `{"service":"mock-upstream","method":"{method}","path":"{path}","userId":"{header.X-User-ID}","userRole":"{header.X-User-Role}","correlationId":"{header.X-Correlation-ID}","gatewaySecret":"{header.X-Gateway-Secret}","authorization":"{header.Authorization}"}` 200
+      }

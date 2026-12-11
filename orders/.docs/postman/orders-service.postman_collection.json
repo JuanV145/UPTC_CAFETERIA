@@ -1,0 +1,1021 @@
+{
+  "info": {
+    "_postman_id": "c2741e41-241e-5c7c-9544-daf9cd1c666a",
+    "name": "Orders Service - Team B",
+    "description": "API tests of the Orders Service (contract: orders/.docs/openapi.yaml).\n\nChoose one environment: `orders-service.local` (direct to the service, simulated gateway headers) or `orders-service.gateway` (real gateway, bearer tokens pasted by hand). Run the folders in order. See orders/README.md.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Health",
+      "item": [
+        {
+          "name": "Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Service is UP', function () {",
+                  "    const body = pm.response.json();",
+                  "    pm.expect(body.status).to.eql('UP');",
+                  "    pm.expect(body.service).to.eql('orders-service');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "none",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}{{healthPath}}"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2. Main flow",
+      "item": [
+        {
+          "name": "Create order (lunch + juice)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "pm.test('Order is CREATED with total 16000', function () {",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.status).to.eql('CREATED');",
+                  "    pm.expect(order.total).to.eql(16000);",
+                  "    pm.expect(order.paymentId).to.eql(null);",
+                  "});",
+                  "pm.test('Items keep price and subtotal', function () {",
+                  "    const items = pm.response.json().items;",
+                  "    pm.expect(items.map(i => i.unitPrice)).to.eql([12000, 4000]);",
+                  "    pm.expect(items.map(i => i.subtotal)).to.eql([12000, 4000]);",
+                  "});",
+                  "pm.collectionVariables.set('orderId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"productId\": \"94e4c10e-1332-48f9-b50f-d8eeae97d2e0\",\n      \"quantity\": 1\n    },\n    {\n      \"productId\": \"54363db5-b4cc-4191-b85f-08ed768d5a2b\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get order by id",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('It is the same order', function () {",
+                  "    pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('orderId'));",
+                  "});",
+                  "pm.test('Order is CREATED', function () {",
+                  "    pm.expect(pm.response.json().status).to.eql('CREATED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}"
+          },
+          "response": []
+        },
+        {
+          "name": "List own orders",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('The list contains the new order', function () {",
+                  "    const orders = pm.response.json();",
+                  "    pm.expect(orders.map(o => o.id)).to.include(pm.collectionVariables.get('orderId'));",
+                  "});",
+                  "pm.test('Every order belongs to the same customer', function () {",
+                  "    pm.expect(new Set(pm.response.json().map(o => o.userId)).size).to.eql(1);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders"
+          },
+          "response": []
+        },
+        {
+          "name": "Pay order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('It is the same order', function () {",
+                  "    pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('orderId'));",
+                  "});",
+                  "pm.test('Order is PAID', function () {",
+                  "    pm.expect(pm.response.json().status).to.eql('PAID');",
+                  "});",
+                  "pm.test('It has a paymentId', function () {",
+                  "    pm.expect(pm.response.json().paymentId).to.be.a('string').and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/pay"
+          },
+          "response": []
+        },
+        {
+          "name": "Staff lists PAID orders",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Only PAID orders, including the new one', function () {",
+                  "    const orders = pm.response.json();",
+                  "    pm.expect(orders.every(o => o.status === 'PAID')).to.eql(true);",
+                  "    pm.expect(orders.map(o => o.id)).to.include(pm.collectionVariables.get('orderId'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "staff",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders?status=PAID"
+          },
+          "response": []
+        },
+        {
+          "name": "Staff moves to IN_PREPARATION",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('It is the same order', function () {",
+                  "    pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('orderId'));",
+                  "});",
+                  "pm.test('Order is IN_PREPARATION', function () {",
+                  "    pm.expect(pm.response.json().status).to.eql('IN_PREPARATION');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "staff",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"IN_PREPARATION\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Staff moves to READY",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('It is the same order', function () {",
+                  "    pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('orderId'));",
+                  "});",
+                  "pm.test('Order is READY', function () {",
+                  "    pm.expect(pm.response.json().status).to.eql('READY');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "staff",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"READY\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Staff moves to DELIVERED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('It is the same order', function () {",
+                  "    pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('orderId'));",
+                  "});",
+                  "pm.test('Order is DELIVERED', function () {",
+                  "    pm.expect(pm.response.json().status).to.eql('DELIVERED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "staff",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"DELIVERED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3. Negative cases",
+      "item": [
+        {
+          "name": "Setup: create order to pay",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "pm.test('Order is CREATED with total 4000', function () {",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.status).to.eql('CREATED');",
+                  "    pm.expect(order.total).to.eql(4000);",
+                  "    pm.expect(order.paymentId).to.eql(null);",
+                  "});",
+                  "pm.collectionVariables.set('paidOrderId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"productId\": \"54363db5-b4cc-4191-b85f-08ed768d5a2b\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "CREATED to READY -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 409', function () {",
+                  "    pm.response.to.have.status(409);",
+                  "});",
+                  "pm.test('Code is INVALID_TRANSITION', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('INVALID_TRANSITION');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "staff",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{paidOrderId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"READY\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Customer changes the status -> 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 403', function () {",
+                  "    pm.response.to.have.status(403);",
+                  "});",
+                  "pm.test('Code is FORBIDDEN', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('FORBIDDEN');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{paidOrderId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"IN_PREPARATION\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Another customer reads the order -> 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 404', function () {",
+                  "    pm.response.to.have.status(404);",
+                  "});",
+                  "pm.test('Code is ORDER_NOT_FOUND', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('ORDER_NOT_FOUND');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "otherCustomer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{paidOrderId}}"
+          },
+          "response": []
+        },
+        {
+          "name": "Setup: pay the order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Order is PAID', function () {",
+                  "    pm.expect(pm.response.json().status).to.eql('PAID');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{paidOrderId}}/pay"
+          },
+          "response": []
+        },
+        {
+          "name": "Pay twice -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 409', function () {",
+                  "    pm.response.to.have.status(409);",
+                  "});",
+                  "pm.test('Code is INVALID_TRANSITION', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('INVALID_TRANSITION');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{paidOrderId}}/pay"
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel a paid order -> 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 409', function () {",
+                  "    pm.response.to.have.status(409);",
+                  "});",
+                  "pm.test('Code is INVALID_TRANSITION', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('INVALID_TRANSITION');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{paidOrderId}}/cancel"
+          },
+          "response": []
+        },
+        {
+          "name": "Setup: create expensive order (5 lunches)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "pm.test('Order is CREATED with total 60000', function () {",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.status).to.eql('CREATED');",
+                  "    pm.expect(order.total).to.eql(60000);",
+                  "    pm.expect(order.paymentId).to.eql(null);",
+                  "});",
+                  "pm.collectionVariables.set('expensiveOrderId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"productId\": \"94e4c10e-1332-48f9-b50f-d8eeae97d2e0\",\n      \"quantity\": 5\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Pay without balance -> 422",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 422', function () {",
+                  "    pm.response.to.have.status(422);",
+                  "});",
+                  "pm.test('Code is INSUFFICIENT_BALANCE', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('INSUFFICIENT_BALANCE');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{expensiveOrderId}}/pay"
+          },
+          "response": []
+        },
+        {
+          "name": "The unpaid order is still CREATED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('It is the same order', function () {",
+                  "    pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('expensiveOrderId'));",
+                  "});",
+                  "pm.test('Order is CREATED', function () {",
+                  "    pm.expect(pm.response.json().status).to.eql('CREATED');",
+                  "});",
+                  "pm.test('It has no paymentId', function () {",
+                  "    pm.expect(pm.response.json().paymentId).to.eql(null);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{expensiveOrderId}}"
+          },
+          "response": []
+        },
+        {
+          "name": "Cleanup: cancel the unpaid order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Order is CANCELLED', function () {",
+                  "    pm.expect(pm.response.json().status).to.eql('CANCELLED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders/{{expensiveOrderId}}/cancel"
+          },
+          "response": []
+        },
+        {
+          "name": "Invalid body -> 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "});",
+                  "pm.test('Code is VALIDATION_ERROR', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('VALIDATION_ERROR');",
+                  "});",
+                  "pm.test('Details name the invalid field', function () {",
+                  "    pm.expect(pm.response.json().details).to.not.be.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "customer",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "4. Security (local only)",
+      "item": [
+        {
+          "name": "No X-Gateway-Secret -> 401",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 401', function () {",
+                  "    pm.response.to.have.status(401);",
+                  "});",
+                  "pm.test('Code is UNAUTHORIZED', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('UNAUTHORIZED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "none",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "{{customerId}}"
+              },
+              {
+                "key": "X-User-Role",
+                "value": "{{customerRole}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders"
+          },
+          "response": []
+        },
+        {
+          "name": "Wrong X-Gateway-Secret -> 401",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 401', function () {",
+                  "    pm.response.to.have.status(401);",
+                  "});",
+                  "pm.test('Code is UNAUTHORIZED', function () {",
+                  "    pm.expect(pm.response.json().code).to.eql('UNAUTHORIZED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Actor",
+                "value": "none",
+                "description": "Read and removed by the collection script"
+              },
+              {
+                "key": "X-Gateway-Secret",
+                "value": "dev-wrong-secret"
+              },
+              {
+                "key": "X-User-ID",
+                "value": "{{customerId}}"
+              },
+              {
+                "key": "X-User-Role",
+                "value": "{{customerRole}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/orders"
+          },
+          "response": []
+        }
+      ],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// The gateway discards these headers, so this folder only makes sense against the service itself.",
+              "if (pm.environment.get('mode') !== 'local') {",
+              "    pm.execution.skipRequest();",
+              "}"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Headers of every request, according to the environment (variable \"mode\"):",
+          "//   local   -> simulated gateway headers (X-Gateway-Secret, X-User-ID, X-User-Role)",
+          "//   gateway -> Authorization: Bearer; the gateway adds the identity headers itself",
+          "// Each request names its actor in the helper header X-Actor, which is never sent.",
+          "// This script never writes tokens or secrets to the console.",
+          "const mode = pm.environment.get('mode');",
+          "const actor = pm.request.headers.get('X-Actor');",
+          "pm.request.headers.remove('X-Actor');",
+          "",
+          "const correlationId = pm.variables.replaceIn('{{$guid}}');",
+          "pm.variables.set('correlationId', correlationId);",
+          "pm.request.headers.upsert({ key: 'X-Correlation-ID', value: correlationId });",
+          "",
+          "if (mode !== 'local' && mode !== 'gateway') {",
+          "    throw new Error('Select an environment whose \"mode\" variable is \"local\" or \"gateway\".');",
+          "}",
+          "if (actor && actor !== 'none') {",
+          "    if (mode === 'local') {",
+          "        const role = pm.environment.get(actor === 'staff' ? 'staffRole' : 'customerRole');",
+          "        pm.request.headers.upsert({ key: 'X-Gateway-Secret', value: pm.environment.get('gatewaySecret') });",
+          "        pm.request.headers.upsert({ key: 'X-User-ID', value: pm.environment.get(actor + 'Id') });",
+          "        pm.request.headers.upsert({ key: 'X-User-Role', value: role });",
+          "    } else {",
+          "        const token = pm.environment.get(actor + 'Token');",
+          "        if (!token) {",
+          "            throw new Error('Paste an access token in the environment variable ' + actor + 'Token.');",
+          "        }",
+          "        pm.request.headers.upsert({ key: 'Authorization', value: 'Bearer ' + token });",
+          "    }",
+          "}"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.test('X-Correlation-ID is returned', function () {",
+          "    pm.expect(pm.response.headers.get('X-Correlation-ID')).to.eql(pm.variables.get('correlationId'));",
+          "});",
+          "if (pm.response.code >= 400) {",
+          "    pm.test('Error body has the 8 common fields', function () {",
+          "        pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+          "        const body = pm.response.json();",
+          "        pm.expect(body).to.have.all.keys('timestamp', 'status', 'error', 'code', 'message', 'path', 'correlationId', 'details');",
+          "        pm.expect(body.status).to.eql(pm.response.code);",
+          "        pm.expect(body.details).to.be.an('array');",
+          "        pm.expect(body.correlationId).to.eql(pm.variables.get('correlationId'));",
+          "    });",
+          "}"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "orderId",
+      "value": ""
+    },
+    {
+      "key": "paidOrderId",
+      "value": ""
+    },
+    {
+      "key": "expensiveOrderId",
+      "value": ""
+    }
+  ]
+}

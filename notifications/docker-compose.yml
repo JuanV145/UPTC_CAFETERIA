@@ -1,0 +1,63 @@
+services:
+  notifications-db:
+    image: postgres:16-alpine
+    container_name: notifications-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-notifications}
+      POSTGRES_USER: ${POSTGRES_USER:-notifications}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-notifications}
+    volumes:
+      - notifications-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-notifications} -d ${POSTGRES_DB:-notifications}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+
+  notifications-service:
+    build: .
+    container_name: notifications-service
+    restart: unless-stopped
+    ports:
+      - "8084:8084"
+    environment:
+      PORT: 8084
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-notifications}:${POSTGRES_PASSWORD:-notifications}@notifications-db:5432/${POSTGRES_DB:-notifications}}
+      GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET:-dev-gateway-secret}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DB_INIT_MAX_ATTEMPTS: ${DB_INIT_MAX_ATTEMPTS:-8}
+      DB_INIT_BASE_DELAY_SECONDS: ${DB_INIT_BASE_DELAY_SECONDS:-0.5}
+      DB_INIT_MAX_DELAY_SECONDS: ${DB_INIT_MAX_DELAY_SECONDS:-16.0}
+    depends_on:
+      notifications-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8084/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - internal
+      - edge
+
+networks:
+  internal:
+    internal: true
+  edge: {}
+
+volumes:
+  notifications-db-data:

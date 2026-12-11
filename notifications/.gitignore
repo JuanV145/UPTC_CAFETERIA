@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+.coverage
+htmlcov/
+*.pem
+*.key
+deploy/certs/
+quality-tests/results/

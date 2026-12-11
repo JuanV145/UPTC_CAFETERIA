@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cafetería UPTC</title>
+    <meta name="description" content="Pide desde el celular, evita las filas y disfruta tu café favorito en la UPTC." />
+    <meta name="theme-color" content="#1f1610" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preload" href="/fonts/anton-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/manrope-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <!--
+      Pantalla inicial estática (capa de rendimiento): se pinta con el HTML, antes de descargar y ejecutar el
+      JavaScript, y copia la primera imagen del preloader (mismas posiciones, colores y tipografía). React la
+      reemplaza al montar <Loader>, así que el usuario ve una sola pantalla continua en vez de una página en
+      blanco. Si cambia el diseño del preloader (.loader en src/styles/global.css), actualizar también esto.
+    -->
+    <style>
+      @font-face{font-family:'Anton';font-style:normal;font-weight:400;font-display:swap;src:url('/fonts/anton-latin-400-normal.woff2') format('woff2')}
+      html{background:#1f1610}
+      body{margin:0}
+      .shell{position:fixed;inset:0;background:oklch(0.205 0.018 55);color:oklch(0.955 0.022 80);overflow:hidden;font-family:'Manrope',system-ui,sans-serif;--gutter:clamp(16px,4vw,64px)}
+      .shell__top{position:absolute;left:var(--gutter);right:var(--gutter);top:clamp(20px,4vh,40px);display:flex;justify-content:flex-end;align-items:center;min-height:52px;font-weight:800;font-size:13px;letter-spacing:1.8px;text-transform:uppercase;color:oklch(0.905 0.035 78)}
+      .shell__name{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);text-align:center;font-family:'Anton',sans-serif;font-size:clamp(84px,17vw,300px);line-height:1;text-transform:uppercase;color:transparent;-webkit-text-stroke:1.5px oklch(0.86 0.165 85 / .5);white-space:nowrap}
+      .shell__row{position:absolute;left:var(--gutter);right:var(--gutter);bottom:clamp(30px,5vh,56px);display:flex;justify-content:space-between;align-items:flex-end;gap:24px}
+      .shell__hint{font-family:'Anton',sans-serif;font-size:clamp(20px,2.2vw,34px);text-transform:uppercase}
+      .shell__count{font-family:'Anton',sans-serif;font-size:clamp(70px,10vw,150px);line-height:.8;color:oklch(0.86 0.165 85)}
+      .shell__bar{position:absolute;left:0;right:0;bottom:0;height:4px;background:oklch(0.36 0.025 55)}
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="shell" aria-hidden="true">
+        <div class="shell__top"><span>Preparando tu café</span></div>
+        <div class="shell__name">Café</div>
+        <div class="shell__row"><span class="shell__hint">Tu café, tu momento</span><div class="shell__count">0%</div></div>
+        <div class="shell__bar"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

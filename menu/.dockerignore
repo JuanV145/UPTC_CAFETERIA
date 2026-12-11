@@ -1,0 +1,10 @@
+.git
+.gitignore
+.idea
+.env
+*.iml
+target
+contract-tests
+quality-tests
+.docs/*
+!.docs/openapi.yaml

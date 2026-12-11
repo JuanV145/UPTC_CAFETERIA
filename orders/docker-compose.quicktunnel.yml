@@ -1,0 +1,13 @@
+# Override for running production on a single PC with a Cloudflare quick tunnel
+# (cloudflared runs on the host and connects to http://127.0.0.1:8082).
+#
+#   docker compose -f docker-compose.prod.yml -f docker-compose.quicktunnel.yml --env-file .env up -d --build orders-db orders-service
+#
+# Port 8082 is published ONLY on the loopback interface: no other device on the
+# LAN/Wi-Fi can reach the service without going through the tunnel. orders-db is
+# still not published at all. Use deploy\start-prod-tunnel.ps1 instead of typing this.
+
+services:
+  orders-service:
+    ports:
+      - "127.0.0.1:8082:8082"

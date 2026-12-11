@@ -1,0 +1,23 @@
+# Override to run the Orders Service on the Team D VPS, inside the gateway's Docker
+# network, instead of on its own VPS.
+#
+#   docker compose -f docker-compose.prod.yml -f docker-compose.platform.yml --env-file .env up -d --build orders-db orders-service
+#
+# orders-service joins the gateway network with the alias `orders-service`, so the
+# gateway reaches it with ORDERS_UPSTREAM=http://orders-service:8082. No port is
+# published on the host; orders-db stays on its own internal network.
+# PLATFORM_NETWORK defaults to the "edge" network of the Team D compose project
+# (cafeteria-platform); check the real name with `docker network ls`.
+
+services:
+  orders-service:
+    networks:
+      internal: {}
+      edge: {}
+      platform:
+        aliases: [orders-service]
+
+networks:
+  platform:
+    external: true
+    name: ${PLATFORM_NETWORK:-cafeteria-platform_edge}

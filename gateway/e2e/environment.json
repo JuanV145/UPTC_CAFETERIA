@@ -1,0 +1,11 @@
+{
+  "name": "Cafeteria - API Gateway",
+  "values": [
+    { "key": "baseUrl", "value": "https://cafe-api.yung-accountant.com", "enabled": true },
+    { "key": "anaPassword", "value": "Cafeteria2026!", "enabled": true },
+    { "key": "adminEmail", "value": "admin@cafeteria.test", "enabled": true },
+    { "key": "adminPassword", "value": "", "type": "secret", "enabled": true },
+    { "key": "cafeteriaEmail", "value": "cafeteria@cafeteria.test", "enabled": true },
+    { "key": "cafeteriaPassword", "value": "", "type": "secret", "enabled": true }
+  ]
+}

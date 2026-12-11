@@ -1,0 +1,77 @@
+# Orders Service running on its own, against mocks of Menu, Payments and
+# Notifications (project rule 3). The general docker-compose of the whole
+# system is maintained by Team D; this file is only for Team B development.
+#
+#   docker compose up --build
+#
+# curl must send the headers that the gateway would add:
+#   -H "X-Gateway-Secret: dev-gateway-secret" -H "X-User-ID: ana" -H "X-User-Role: CUSTOMER"
+#
+# The service token comes from keycloak-mock, separate from the other mocks so
+# that stopping one of them does not also take the token endpoint down.
+#
+# Resilience test: stop Notifications and pay an order -> 200 PAID
+#   docker compose stop notifications-mock
+
+services:
+  orders-service:
+    build: .
+    container_name: orders-service
+    ports:
+      - "8082:8082"
+    environment:
+      PORT: 8082
+      DATABASE_URL: postgresql+psycopg://orders:orders@orders-db:5432/orders
+      MENU_SERVICE_URL: http://menu-mock:8081
+      PAYMENTS_SERVICE_URL: http://payments-mock:8083
+      NOTIFICATIONS_SERVICE_URL: http://notifications-mock:8084
+      KEYCLOAK_TOKEN_URL: http://keycloak-mock:8180/realms/cafeteria/protocol/openid-connect/token
+      SERVICE_CLIENT_ID: svc-orders
+      SERVICE_CLIENT_SECRET: dev-svc-orders
+      GATEWAY_SHARED_SECRET: dev-gateway-secret
+      HTTP_TIMEOUT_SECONDS: 3
+      NOTIFICATIONS_TIMEOUT_SECONDS: 2
+      SEED_DATA: "true"
+      LOG_LEVEL: INFO
+    depends_on:
+      orders-db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  orders-db:
+    image: postgres:16-alpine
+    container_name: orders-db
+    environment:
+      POSTGRES_DB: orders
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: orders
+    volumes:
+      - orders-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orders -d orders"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  menu-mock:
+    build: ./mocks
+    environment: { PORT: 8081, MOCK_NAME: menu-mock }
+    ports: ["8081:8081"]
+
+  payments-mock:
+    build: ./mocks
+    environment: { PORT: 8083, MOCK_NAME: payments-mock }
+    ports: ["8083:8083"]
+
+  notifications-mock:
+    build: ./mocks
+    environment: { PORT: 8084, MOCK_NAME: notifications-mock }
+    ports: ["8084:8084"]
+
+  keycloak-mock:
+    build: ./mocks
+    environment: { PORT: 8180, MOCK_NAME: keycloak-mock }
+    ports: ["8180:8180"]
+
+volumes:
+  orders-db-data:

@@ -1,0 +1,4 @@
+Anton, Manrope y EB Garamond se distribuyen bajo la licencia SIL Open Font License 1.1
+(https://openfontlicense.org). Los archivos .woff2 provienen del proyecto Fontsource
+(https://fontsource.org), subconjunto "latin". Texto completo de la licencia:
+https://scripts.sil.org/OFL

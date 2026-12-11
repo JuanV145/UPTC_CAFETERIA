@@ -1,0 +1,914 @@
+openapi: 3.0.3
+
+info:
+  title: University Cafeteria Orders Service API
+  version: 1.0.0
+  description: |
+    Contract-first REST API for the university cafeteria Orders Service.
+
+    The service owns customer orders, their items, totals, and lifecycle. When
+    an order is created, the service queries the Menu Service to validate each
+    product and copies the product name and unit price into the order
+    (database per service, DEC05). All monetary values are integer amounts
+    expressed in Colombian pesos (COP); floating-point values are never used
+    for money.
+
+    Order lifecycle, always in this order:
+    `CREATED` -> `PAID` -> `IN_PREPARATION` -> `READY` -> `DELIVERED`.
+    An order may move to `CANCELLED` only while it is `CREATED`. Any other
+    transition is rejected with the `INVALID_TRANSITION` error code.
+
+    Collaborations:
+    - Menu Service: `GET /api/v1/products/{productId}` when creating an order.
+    - Payments Service: `POST /api/v1/payments` (internal) when paying an order.
+    - Notifications Service: `POST /api/v1/notifications` (internal) with
+      `ORDER_PAID` after a successful payment and `ORDER_READY` when the order
+      moves to `READY`. A Notifications failure is logged and never blocks the
+      payment or the status change.
+
+    External requests are authenticated by the API Gateway with a bearer token.
+    After token validation, the gateway forwards the trusted `X-User-ID`,
+    `X-User-Role`, and `X-Correlation-ID` headers to this service. Clients must
+    not send or override trusted identity headers. Supported user roles are
+    `CUSTOMER`, `CAFETERIA`, and `ADMIN`.
+
+    The gateway also adds `X-Gateway-Secret`, a secret shared with this service.
+    Every operation except `/health` requires it: a request without the correct
+    value is rejected with `401 UNAUTHORIZED` before the identity headers are
+    read. Clients never send this header.
+  contact:
+    name: Team B - Orders Service
+
+servers:
+  - url: http://localhost:8080
+    description: Local API Gateway
+  - url: http://localhost:8082
+    description: Local Orders Service
+
+tags:
+  - name: Orders
+    description: Order creation, payment, cancellation, status changes, and queries.
+  - name: Health
+    description: Service readiness information.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /health:
+    get:
+      tags:
+        - Health
+      summary: Check service readiness
+      description: Returns a successful response when the service and its required dependencies are ready.
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: The service is ready.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+              example:
+                status: UP
+                service: orders-service
+                timestamp: '2026-11-18T15:30:00Z'
+        '503':
+          description: The service is running but is not ready to receive traffic.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                timestamp: '2026-11-18T15:30:00Z'
+                status: 503
+                error: Service Unavailable
+                code: SERVICE_NOT_READY
+                message: The Orders Service is not ready.
+                path: /health
+                correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+                details: []
+
+  /api/v1/orders:
+    post:
+      tags:
+        - Orders
+      summary: Create an order
+      description: |
+        Creates an order for the authenticated customer. For each item the
+        service queries the Menu Service, checks that the product exists and is
+        available, copies its name and unit price, and calculates the subtotal
+        and total. The order is created in the `CREATED` state. Only users with
+        the `CUSTOMER` role may perform this operation.
+      operationId: createOrder
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+            example:
+              items:
+                - productId: 94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+                  quantity: 1
+                - productId: 54363db5-b4cc-4191-b85f-08ed768d5a2b
+                  quantity: 1
+      responses:
+        '201':
+          description: The order was created successfully in the `CREATED` state.
+          headers:
+            Location:
+              description: URI of the created order.
+              schema:
+                type: string
+                format: uri-reference
+              example: /api/v1/orders/b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+              example:
+                id: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+                userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                status: CREATED
+                items:
+                  - productId: 94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+                    productName: Executive lunch
+                    unitPrice: 12000
+                    quantity: 1
+                    subtotal: 12000
+                  - productId: 54363db5-b4cc-4191-b85f-08ed768d5a2b
+                    productName: Natural juice
+                    unitPrice: 4000
+                    quantity: 1
+                    subtotal: 4000
+                total: 16000
+                paymentId: null
+                createdAt: '2026-11-19T01:05:00Z'
+                updatedAt: '2026-11-19T01:05:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/ProductNotAvailable'
+        '422':
+          $ref: '#/components/responses/ProductNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+
+    get:
+      tags:
+        - Orders
+      summary: List orders
+      description: |
+        Returns orders sorted from newest to oldest. Users with the `CUSTOMER`
+        role only receive their own orders. Users with the `CAFETERIA` or
+        `ADMIN` role receive all orders and may filter them by status.
+      operationId: listOrders
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: status
+          in: query
+          required: false
+          description: Return only orders in this status.
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+          example: PAID
+      responses:
+        '200':
+          description: Orders were retrieved successfully. An empty array is returned when no orders match.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/orders/{orderId}:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+
+    get:
+      tags:
+        - Orders
+      summary: Get an order
+      description: |
+        Returns an order by identifier. Available to the order owner and to
+        users with the `CAFETERIA` or `ADMIN` role. A `CUSTOMER` who is not the
+        owner receives `404` so that order identifiers are not disclosed.
+      operationId: getOrderById
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The order was retrieved successfully.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/OrderNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/orders/{orderId}/pay:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+
+    post:
+      tags:
+        - Orders
+      summary: Pay an order
+      description: |
+        Requests the Payments Service to charge the order total to the owner's
+        wallet. The order must be in the `CREATED` state. If the payment is
+        approved, the order moves to `PAID`, stores the payment identifier, and
+        the service sends an `ORDER_PAID` notification. If the balance is not
+        enough, the order stays in `CREATED`. Only the order owner (`CUSTOMER`)
+        may perform this operation. No request body is required.
+      operationId: payOrder
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The payment was approved and the order is now `PAID`.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+              example:
+                id: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+                userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                status: PAID
+                items:
+                  - productId: 94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+                    productName: Executive lunch
+                    unitPrice: 12000
+                    quantity: 1
+                    subtotal: 12000
+                  - productId: 54363db5-b4cc-4191-b85f-08ed768d5a2b
+                    productName: Natural juice
+                    unitPrice: 4000
+                    quantity: 1
+                    subtotal: 4000
+                total: 16000
+                paymentId: 5c9d3b7e-8a41-4d0f-9e2b-7a6f1c3d4e55
+                createdAt: '2026-11-19T01:05:00Z'
+                updatedAt: '2026-11-19T01:05:48Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/OrderNotFound'
+        '409':
+          $ref: '#/components/responses/InvalidTransition'
+        '422':
+          $ref: '#/components/responses/InsufficientBalance'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+
+  /api/v1/orders/{orderId}/status:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+
+    patch:
+      tags:
+        - Orders
+      summary: Advance the order status
+      description: |
+        Moves the order to the next status of the lifecycle:
+        `PAID` -> `IN_PREPARATION` -> `READY` -> `DELIVERED`. Any other target
+        status is rejected with `INVALID_TRANSITION`. When the order moves to
+        `READY`, the service sends an `ORDER_READY` notification. Only users with
+        the `CAFETERIA` role may perform this operation.
+      operationId: updateOrderStatus
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrderStatusRequest'
+            examples:
+              startPreparation:
+                summary: Start preparing a paid order
+                value:
+                  status: IN_PREPARATION
+              markReady:
+                summary: Mark an order as ready for pickup
+                value:
+                  status: READY
+              markDelivered:
+                summary: Mark an order as delivered
+                value:
+                  status: DELIVERED
+      responses:
+        '200':
+          description: The order status was updated successfully.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/OrderNotFound'
+        '409':
+          $ref: '#/components/responses/InvalidTransition'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/orders/{orderId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+
+    post:
+      tags:
+        - Orders
+      summary: Cancel an order
+      description: |
+        Cancels the order. Allowed only while the order is in the `CREATED`
+        state (before payment); otherwise the request is rejected with
+        `INVALID_TRANSITION`. Only the order owner (`CUSTOMER`) may perform this
+        operation. No request body is required.
+      operationId: cancelOrder
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The order was cancelled and is now `CANCELLED`.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/OrderNotFound'
+        '409':
+          $ref: '#/components/responses/InvalidTransition'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 JWT issued by the Authentication Service and validated by the API Gateway.
+
+  parameters:
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      description: Unique order identifier.
+      schema:
+        type: string
+        format: uuid
+      example: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: |
+        Optional request correlation identifier. The API Gateway generates one
+        when it is not provided, and the same value is returned in the response.
+        The Orders Service propagates it to Menu, Payments, and Notifications.
+      schema:
+        type: string
+        format: uuid
+      example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+
+  headers:
+    CorrelationId:
+      description: Correlation identifier used to trace the request across services.
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+
+  schemas:
+    OrderStatus:
+      type: string
+      description: Order lifecycle status.
+      enum:
+        - CREATED
+        - PAID
+        - IN_PREPARATION
+        - READY
+        - DELIVERED
+        - CANCELLED
+      example: CREATED
+
+    OrderItem:
+      type: object
+      description: |
+        A line of an order. Product name and unit price are copied from the
+        Menu Service when the order is created and do not change afterwards.
+      additionalProperties: false
+      required:
+        - productId
+        - productName
+        - unitPrice
+        - quantity
+        - subtotal
+      properties:
+        productId:
+          type: string
+          format: uuid
+          description: Identifier of the product in the Menu Service.
+          example: 94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+        productName:
+          type: string
+          description: Product name at the moment the order was created.
+          example: Executive lunch
+        unitPrice:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Unit price in COP at the moment the order was created.
+          example: 12000
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 20
+          example: 1
+        subtotal:
+          type: integer
+          format: int64
+          minimum: 0
+          description: unitPrice multiplied by quantity, in COP.
+          example: 12000
+
+    Order:
+      type: object
+      description: An order managed by the Orders Service.
+      additionalProperties: false
+      required:
+        - id
+        - userId
+        - status
+        - items
+        - total
+        - paymentId
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: Unique order identifier.
+          example: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+        userId:
+          type: string
+          readOnly: true
+          description: Identifier of the customer who owns the order (taken from X-User-ID).
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Sum of all item subtotals, in COP.
+          example: 16000
+        paymentId:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: Identifier of the approved payment in the Payments Service, or null when unpaid.
+          example: null
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+          example: '2026-11-19T01:05:00Z'
+        updatedAt:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Date and time of the most recent status change.
+          example: '2026-11-19T01:05:00Z'
+
+    CreateOrderItemRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - productId
+        - quantity
+      properties:
+        productId:
+          type: string
+          format: uuid
+          example: 94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 20
+          example: 1
+
+    CreateOrderRequest:
+      type: object
+      description: |
+        Products and quantities to order. Each productId may appear only once;
+        repeated productIds are rejected with `VALIDATION_ERROR`.
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/CreateOrderItemRequest'
+
+    UpdateOrderStatusRequest:
+      type: object
+      description: Target status. Must be the next status of the lifecycle.
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - IN_PREPARATION
+            - READY
+            - DELIVERED
+          example: IN_PREPARATION
+
+    HealthStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - service
+        - timestamp
+      properties:
+        status:
+          type: string
+          enum:
+            - UP
+          example: UP
+        service:
+          type: string
+          enum:
+            - orders-service
+          example: orders-service
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-11-18T15:30:00Z'
+
+    ErrorDetail:
+      type: object
+      description: Additional information about one invalid input value.
+      additionalProperties: false
+      required:
+        - field
+        - issue
+      properties:
+        field:
+          type: string
+          description: Request field that caused the error.
+          example: items[0].quantity
+        issue:
+          type: string
+          description: Human-readable explanation of the field error.
+          example: Quantity must be between 1 and 20.
+
+    ErrorResponse:
+      type: object
+      description: Common error response returned by the service.
+      additionalProperties: false
+      required:
+        - timestamp
+        - status
+        - error
+        - code
+        - message
+        - path
+        - correlationId
+        - details
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-11-18T15:30:00Z'
+        status:
+          type: integer
+          format: int32
+          minimum: 400
+          maximum: 599
+          example: 400
+        error:
+          type: string
+          description: Standard HTTP error name.
+          example: Bad Request
+        code:
+          type: string
+          pattern: '^[A-Z][A-Z0-9_]*$'
+          description: Stable, machine-readable application error code.
+          example: VALIDATION_ERROR
+        message:
+          type: string
+          description: Human-readable error message intended for API consumers.
+          example: One or more request fields are invalid.
+        path:
+          type: string
+          description: Request path that produced the error.
+          example: /api/v1/orders
+        correlationId:
+          type: string
+          format: uuid
+          description: Identifier used to correlate logs across services.
+          example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+        details:
+          type: array
+          description: Field-level errors. The array is empty when the error is not caused by request fields.
+          items:
+            $ref: '#/components/schemas/ErrorDetail'
+
+  responses:
+    BadRequest:
+      description: The request is malformed or contains invalid values.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 400
+            error: Bad Request
+            code: VALIDATION_ERROR
+            message: One or more request fields are invalid.
+            path: /api/v1/orders
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details:
+              - field: items[0].quantity
+                issue: Quantity must be between 1 and 20.
+
+    Unauthorized:
+      description: Authentication credentials are missing or invalid.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 401
+            error: Unauthorized
+            code: UNAUTHORIZED
+            message: A valid bearer token is required.
+            path: /api/v1/orders
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    Forbidden:
+      description: |
+        The authenticated user does not have the required role. A `CUSTOMER`
+        acting on an order of another customer receives `404` instead.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 403
+            error: Forbidden
+            code: FORBIDDEN
+            message: The authenticated user does not have permission to perform this operation.
+            path: /api/v1/orders
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    OrderNotFound:
+      description: No order exists with the supplied identifier, or it is not visible to the user.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 404
+            error: Not Found
+            code: ORDER_NOT_FOUND
+            message: The requested order does not exist.
+            path: /api/v1/orders/b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    ProductNotFound:
+      description: A requested product does not exist or was retired in the Menu Service.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 422
+            error: Unprocessable Entity
+            code: PRODUCT_NOT_FOUND
+            message: One or more products do not exist.
+            path: /api/v1/orders
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details:
+              - field: items[0].productId
+                issue: Product 94e4c10e-1332-48f9-b50f-d8eeae97d2e0 does not exist.
+
+    ProductNotAvailable:
+      description: A requested product exists but is currently marked as unavailable.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 409
+            error: Conflict
+            code: PRODUCT_NOT_AVAILABLE
+            message: One or more products are not available.
+            path: /api/v1/orders
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details:
+              - field: items[1].productId
+                issue: Product 54363db5-b4cc-4191-b85f-08ed768d5a2b is not available.
+
+    InvalidTransition:
+      description: The requested status change is not allowed from the current order status.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 409
+            error: Conflict
+            code: INVALID_TRANSITION
+            message: The order cannot move from CREATED to READY.
+            path: /api/v1/orders/b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10/status
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    InsufficientBalance:
+      description: The Payments Service rejected the payment because the balance is not enough. The order stays in `CREATED`.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 422
+            error: Unprocessable Entity
+            code: INSUFFICIENT_BALANCE
+            message: The wallet balance is not enough to pay the order.
+            path: /api/v1/orders/b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10/pay
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    DependencyUnavailable:
+      description: |
+        A required service (Menu when creating, Payments when paying) did not
+        respond in time or returned an unexpected error. No data was changed.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            menuUnavailable:
+              summary: Menu Service is down
+              value:
+                timestamp: '2026-11-18T15:30:00Z'
+                status: 503
+                error: Service Unavailable
+                code: MENU_SERVICE_UNAVAILABLE
+                message: The Menu Service is not available. Try again later.
+                path: /api/v1/orders
+                correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+                details: []
+            paymentsUnavailable:
+              summary: Payments Service is down
+              value:
+                timestamp: '2026-11-18T15:30:00Z'
+                status: 503
+                error: Service Unavailable
+                code: PAYMENTS_SERVICE_UNAVAILABLE
+                message: The Payments Service is not available. Try again later.
+                path: /api/v1/orders/b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10/pay
+                correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+                details: []
+
+    InternalServerError:
+      description: An unexpected internal error occurred.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 500
+            error: Internal Server Error
+            code: INTERNAL_ERROR
+            message: An unexpected error occurred.
+            path: /api/v1/orders
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []

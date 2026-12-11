@@ -1,0 +1,625 @@
+openapi: 3.0.3
+
+info:
+  title: University Cafeteria Notifications Service API
+  version: 1.0.0
+  description: |
+    Contract-first REST API for the university cafeteria Notifications Service.
+
+    The service registers notifications about orders and lets customers read
+    them. Delivery is simulated: each notification is saved in the service
+    database and a structured JSON event is written to standard output.
+
+    External and service-to-service requests enter through the API Gateway with
+    a bearer JWT. After token validation, the gateway strips spoofable client
+    headers and injects the trusted `X-Gateway-Secret`, `X-User-ID` (valid
+    UUID), `X-User-Role`, and `X-Correlation-ID` headers. Every `/api/v1/*`
+    operation verifies `X-Gateway-Secret` in constant time (`fail-closed`): a
+    missing, mismatched, or unconfigured secret returns `401 UNAUTHORIZED`
+    before reading identity headers. Supported roles are `CUSTOMER`,
+    `CAFETERIA`, `ADMIN`, and `SERVICE`.
+
+    `POST /api/v1/notifications` is internal: it is routed through the API
+    Gateway only for service accounts with the `SERVICE` role (such as
+    `svc-orders`). Because `X-User-ID` identifies the calling service account,
+    the target customer is always taken from `body.userId`.
+  contact:
+    name: Team C - Notifications Service
+
+servers:
+  - url: http://localhost:8080
+    description: Local API Gateway
+  - url: http://localhost:8084
+    description: Local Notifications Service
+
+tags:
+  - name: Notifications
+    description: Notification registration, listing, and read status.
+  - name: Health
+    description: Service readiness information.
+
+security:
+  - bearerAuth: []
+  - gatewaySecret: []
+    gatewayUserId: []
+    gatewayUserRole: []
+
+paths:
+  /health:
+    get:
+      tags:
+        - Health
+      summary: Check service readiness
+      description: Executes `SELECT 1` against PostgreSQL and returns readiness status. Public endpoint (no gateway secret required).
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: The service is ready.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+              example:
+                status: UP
+                service: notifications-service
+                timestamp: '2026-11-18T15:30:00Z'
+        '503':
+          description: The service is running but cannot reach its database.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                timestamp: '2026-11-18T15:30:00Z'
+                status: 503
+                error: Service Unavailable
+                code: SERVICE_NOT_READY
+                message: The Notifications Service is not ready.
+                path: /health
+                correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+                details: []
+
+  /api/v1/notifications:
+    get:
+      tags:
+        - Notifications
+      summary: List my notifications
+      description: |
+        Returns a direct JSON array of notifications belonging to the
+        authenticated `X-User-ID`, sorted from newest to oldest.
+        Only callers with the `CUSTOMER` role may perform this operation.
+      operationId: listNotifications
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/GatewaySecret'
+        - $ref: '#/components/parameters/UserIdHeader'
+        - $ref: '#/components/parameters/UserRoleHeader'
+        - name: isRead
+          in: query
+          required: false
+          description: Return only notifications with this read value (`true` or `false`).
+          schema:
+            type: boolean
+          example: false
+      responses:
+        '200':
+          description: Notifications were retrieved successfully. An empty array is returned when there are none.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Notification'
+              examples:
+                paidAndReady:
+                  summary: Notifications of one order
+                  value:
+                    - id: 0d1f6a52-3c7b-4e9a-8b14-5f2e9a7c6d33
+                      userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                      orderId: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+                      type: ORDER_READY
+                      message: Your order b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10 is ready for pickup.
+                      isRead: false
+                      createdAt: '2026-11-19T01:30:00Z'
+                      readAt: null
+                    - id: 7a2c9e14-6d58-4b03-a1f7-9c4e8d2b5a61
+                      userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                      orderId: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+                      type: ORDER_PAID
+                      message: Your order b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10 was paid successfully.
+                      isRead: true
+                      createdAt: '2026-11-19T01:06:00Z'
+                      readAt: '2026-11-19T01:10:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    post:
+      tags:
+        - Notifications
+      summary: Register a notification, internal
+      description: |
+        Persists a notification for `body.userId` (never `X-User-ID`) and emits
+        a structured JSON log event simulating delivery. Only callers with the
+        `SERVICE` role (for example `svc-orders` via the API Gateway) may call
+        this operation.
+      operationId: createNotification
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/GatewaySecret'
+        - $ref: '#/components/parameters/UserIdHeader'
+        - $ref: '#/components/parameters/UserRoleHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateNotificationRequest'
+            example:
+              userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+              orderId: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+              type: ORDER_PAID
+      responses:
+        '201':
+          description: The notification was registered successfully.
+          headers:
+            Location:
+              description: URI of the created notification.
+              schema:
+                type: string
+                format: uri-reference
+              example: /api/v1/notifications/7a2c9e14-6d58-4b03-a1f7-9c4e8d2b5a61
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+              example:
+                id: 7a2c9e14-6d58-4b03-a1f7-9c4e8d2b5a61
+                userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                orderId: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+                type: ORDER_PAID
+                message: Your order b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10 was paid successfully.
+                isRead: false
+                createdAt: '2026-11-19T01:06:00Z'
+                readAt: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/notifications/{notificationId}/read:
+    parameters:
+      - $ref: '#/components/parameters/NotificationId'
+
+    patch:
+      tags:
+        - Notifications
+      summary: Mark a notification as read
+      description: |
+        Marks a notification as read. The operation is idempotent and preserves
+        the original `readAt` timestamp on subsequent calls. Only the
+        notification owner with the `CUSTOMER` role may perform this operation.
+      operationId: markNotificationAsRead
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/GatewaySecret'
+        - $ref: '#/components/parameters/UserIdHeader'
+        - $ref: '#/components/parameters/UserRoleHeader'
+      responses:
+        '200':
+          description: The notification was marked as read.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+              example:
+                id: 7a2c9e14-6d58-4b03-a1f7-9c4e8d2b5a61
+                userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                orderId: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+                type: ORDER_PAID
+                message: Your order b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10 was paid successfully.
+                isRead: true
+                createdAt: '2026-11-19T01:06:00Z'
+                readAt: '2026-11-19T01:10:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotificationNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 JWT issued by Keycloak and validated by the API Gateway.
+    gatewaySecret:
+      type: apiKey
+      in: header
+      name: X-Gateway-Secret
+      description: Shared secret injected by the API Gateway (`GATEWAY_SHARED_SECRET`). Verified in constant time on every `/api/v1/*` request.
+    gatewayUserId:
+      type: apiKey
+      in: header
+      name: X-User-ID
+      description: Validated UUID identifying the authenticated caller (or `svc-orders` for `SERVICE` calls), injected by the API Gateway.
+    gatewayUserRole:
+      type: apiKey
+      in: header
+      name: X-User-Role
+      description: Trusted caller role injected by the API Gateway (`CUSTOMER`, `CAFETERIA`, `ADMIN`, or `SERVICE`).
+
+  parameters:
+    NotificationId:
+      name: notificationId
+      in: path
+      required: true
+      description: Unique notification identifier.
+      schema:
+        type: string
+        format: uuid
+      example: 7a2c9e14-6d58-4b03-a1f7-9c4e8d2b5a61
+
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: |
+        Optional request correlation identifier. A valid UUID v4 is preserved, or
+        a new one is generated and returned in every response.
+      schema:
+        type: string
+      example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+
+    GatewaySecret:
+      name: X-Gateway-Secret
+      in: header
+      required: false
+      description: |
+        Shared secret injected by the API Gateway on upstream requests. Required
+        on all `/api/v1/*` routes when calling the service directly (returns
+        `401 UNAUTHORIZED` when missing, empty, or invalid).
+      schema:
+        type: string
+
+    UserIdHeader:
+      name: X-User-ID
+      in: header
+      required: false
+      description: |
+        Trusted UUID of the authenticated subject injected by the API Gateway.
+        For `SERVICE` callers this identifies the calling service account.
+      schema:
+        type: string
+        format: uuid
+      example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+
+    UserRoleHeader:
+      name: X-User-Role
+      in: header
+      required: false
+      description: Trusted role injected by the API Gateway after JWT verification.
+      schema:
+        type: string
+        enum:
+          - CUSTOMER
+          - CAFETERIA
+          - ADMIN
+          - SERVICE
+      example: CUSTOMER
+
+  headers:
+    CorrelationId:
+      description: Correlation identifier used to trace the request across services.
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+
+  schemas:
+    NotificationType:
+      type: string
+      description: Kind of order event that produced the notification.
+      enum:
+        - ORDER_PAID
+        - ORDER_READY
+      example: ORDER_PAID
+
+    Notification:
+      type: object
+      description: A notification managed by the Notifications Service.
+      additionalProperties: false
+      required:
+        - id
+        - userId
+        - orderId
+        - type
+        - message
+        - isRead
+        - createdAt
+        - readAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: Unique notification identifier.
+          example: 7a2c9e14-6d58-4b03-a1f7-9c4e8d2b5a61
+        userId:
+          type: string
+          description: Identifier of the customer who receives the notification.
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        orderId:
+          type: string
+          description: Identifier of the related order.
+          example: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+        type:
+          $ref: '#/components/schemas/NotificationType'
+        message:
+          type: string
+          readOnly: true
+          description: Human-readable text generated by the service for the notification type and orderId.
+          example: Your order b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10 was paid successfully.
+        isRead:
+          type: boolean
+          readOnly: true
+          description: Whether the customer already marked the notification as read.
+          example: false
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Date and time when the notification was created.
+          example: '2026-11-19T01:06:00Z'
+        readAt:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: Date and time when the notification was read, or null when unread.
+          example: null
+
+    CreateNotificationRequest:
+      type: object
+      description: Data required to register a notification.
+      additionalProperties: false
+      required:
+        - userId
+        - orderId
+        - type
+      properties:
+        userId:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '\S'
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        orderId:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '\S'
+          example: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+        type:
+          $ref: '#/components/schemas/NotificationType'
+
+    HealthStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - service
+        - timestamp
+      properties:
+        status:
+          type: string
+          enum:
+            - UP
+          example: UP
+        service:
+          type: string
+          enum:
+            - notifications-service
+          example: notifications-service
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-11-18T15:30:00Z'
+
+    ErrorDetail:
+      type: object
+      description: Additional information about one invalid input value.
+      additionalProperties: false
+      required:
+        - field
+        - issue
+      properties:
+        field:
+          type: string
+          description: Request field that caused the error.
+          example: type
+        issue:
+          type: string
+          description: Human-readable explanation of the field error.
+          example: Input should be 'ORDER_PAID' or 'ORDER_READY'
+
+    ErrorResponse:
+      type: object
+      description: Common error response returned by the service.
+      additionalProperties: false
+      required:
+        - timestamp
+        - status
+        - error
+        - code
+        - message
+        - path
+        - correlationId
+        - details
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-11-18T15:30:00Z'
+        status:
+          type: integer
+          format: int32
+          minimum: 400
+          maximum: 599
+          example: 400
+        error:
+          type: string
+          description: Standard HTTP error name.
+          example: Bad Request
+        code:
+          type: string
+          pattern: '^[A-Z][A-Z0-9_]*$'
+          description: Stable, machine-readable application error code.
+          example: VALIDATION_ERROR
+        message:
+          type: string
+          description: Human-readable error message intended for API consumers.
+          example: One or more request fields are invalid.
+        path:
+          type: string
+          description: Request path that produced the error.
+          example: /api/v1/notifications
+        correlationId:
+          type: string
+          format: uuid
+          description: Identifier used to correlate logs across services.
+          example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+        details:
+          type: array
+          description: Field-level errors. The array is empty when the error is not caused by request fields.
+          items:
+            $ref: '#/components/schemas/ErrorDetail'
+
+  responses:
+    BadRequest:
+      description: The request is malformed or contains invalid values.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 400
+            error: Bad Request
+            code: VALIDATION_ERROR
+            message: One or more request fields are invalid.
+            path: /api/v1/notifications
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details:
+              - field: type
+                issue: Input should be 'ORDER_PAID' or 'ORDER_READY'
+
+    Unauthorized:
+      description: Authentication credentials or gateway verification headers are missing or invalid.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 401
+            error: Unauthorized
+            code: UNAUTHORIZED
+            message: A valid bearer token is required.
+            path: /api/v1/notifications
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    Forbidden:
+      description: The authenticated user does not have the required role or is not the owner.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 403
+            error: Forbidden
+            code: FORBIDDEN
+            message: The authenticated user does not have permission to perform this operation.
+            path: /api/v1/notifications
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    NotificationNotFound:
+      description: No notification exists with the supplied identifier.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 404
+            error: Not Found
+            code: NOTIFICATION_NOT_FOUND
+            message: The requested notification does not exist.
+            path: /api/v1/notifications/7a2c9e14-6d58-4b03-a1f7-9c4e8d2b5a61/read
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    InternalServerError:
+      description: An unexpected internal error occurred.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 500
+            error: Internal Server Error
+            code: INTERNAL_ERROR
+            message: An unexpected error occurred.
+            path: /api/v1/notifications
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []

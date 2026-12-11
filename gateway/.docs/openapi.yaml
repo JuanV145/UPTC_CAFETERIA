@@ -1,0 +1,542 @@
+openapi: 3.0.3
+info:
+  title: Cafeteria Platform - API Gateway and Authentication Service
+  version: 1.0.0
+  description: |
+    Contract of Team D (platform). It covers:
+
+    * **Authentication Service** endpoints (`/api/v1/auth/*`, `/api/v1/users/me`).
+    * **API Gateway** behaviour shared by every route: bearer validation, identity headers,
+      correlation ID, rate limiting, internal-route blocking and the common error format.
+
+    ## How every request is processed by the gateway
+    1. Cloudflare terminates the client TLS connection and relays it to the VPS (Origin Certificate, Full strict).
+    2. Caddy discards any client-supplied `X-User-ID`, `X-User-Role`, `X-User-Client` and `X-Gateway-Secret`.
+    3. Caddy keeps a valid `X-Correlation-ID` (UUID) or generates one and echoes it in the response.
+    4. Rate limits per client IP: 120 req/min for the API, 20 req/min for `/api/v1/auth/*`.
+    5. For protected routes the auth service verifies the RS256 token (issuer, audience `cafeteria-api`,
+       expiry, client allow-list) against Keycloak's cached JWKS and checks the route policy (table below).
+    6. The request is forwarded to the owning team's VPS **without** the `Authorization` header and with:
+       `X-User-ID` (token `sub`, UUID string), `X-User-Role` (`CUSTOMER` | `CAFETERIA` | `ADMIN` | `SERVICE`),
+       `X-Correlation-ID`, `X-Gateway-Secret` (shared secret; reject requests without it) and `X-Real-IP`.
+
+    ## Gateway route table (`x-gateway-routes` lists the same data in machine-readable form)
+    | Method | External route | Destination | Roles |
+    |---|---|---|---|
+    | POST | /api/v1/auth/register, /login, /refresh, /logout | Auth | public |
+    | GET | /api/v1/auth/public-key | Auth | public |
+    | GET | /api/v1/users/me | Auth | any role |
+    | GET | /api/v1/products, /api/v1/products/{id} | Menu (A) | any role |
+    | POST | /api/v1/products | Menu (A) | ADMIN |
+    | PUT, DELETE | /api/v1/products/{id} | Menu (A) | ADMIN |
+    | PATCH | /api/v1/products/{id}/availability | Menu (A) | CAFETERIA, ADMIN |
+    | POST | /api/v1/orders | Orders (B) | CUSTOMER |
+    | GET | /api/v1/orders, /api/v1/orders/{id} | Orders (B) | any role (ownership checked by Orders) |
+    | POST | /api/v1/orders/{id}/pay, /api/v1/orders/{id}/cancel | Orders (B) | CUSTOMER |
+    | PATCH | /api/v1/orders/{id}/status | Orders (B) | CAFETERIA, ADMIN |
+    | POST | /api/v1/payments | Payments (C) | **SERVICE only (internal)** |
+    | GET | /api/v1/payments/{id} | Payments (C) | CUSTOMER, ADMIN |
+    | GET | /api/v1/wallets/me | Payments (C) | CUSTOMER |
+    | POST | /api/v1/wallets/{userId}/top-ups | Payments (C) | ADMIN |
+    | POST | /api/v1/notifications | Notifications (C) | **SERVICE only (internal)** |
+    | GET | /api/v1/notifications | Notifications (C) | CUSTOMER |
+    | PATCH | /api/v1/notifications/{id}/read | Notifications (C) | CUSTOMER |
+    | GET | /health, /health/{auth,menu,orders,payments,notifications} | each service `/health` | public |
+
+    Any other method or path returns `404 ROUTE_NOT_FOUND` (deny by default). Encoded (`%xx`), non-ASCII or
+    dot-segment paths are rejected with `400 UNICODE_REJECTED` before routing.
+  contact:
+    name: Team D - Platform (API Gateway and Authentication)
+servers:
+  - url: https://cafe-api.yung-accountant.com
+    description: Production API Gateway (Cloudflare → VPS MTTO-INVERTRAC)
+  - url: https://api.cafeteria.localhost
+    description: Local development (docker-compose.dev.yml)
+tags:
+  - name: Authentication
+  - name: Users
+  - name: Health
+  - name: Audit
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/auth/register:
+    post:
+      tags: [Authentication]
+      summary: Register a customer (HU01)
+      description: |
+        Creates a Keycloak user with the realm role `CUSTOMER`. The e-mail is canonicalized (ASCII lower-case
+        local part, IDNA/Punycode domain) and rejected if it is a Unicode look-alike of an existing account.
+        Unknown fields (for example `role`) are rejected.
+      security: []
+      operationId: register
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: ana.perez@uptc.edu.co
+              password: Cafeteria2026!
+              fullName: Ana Pérez
+      responses:
+        '201':
+          description: Customer created.
+          headers:
+            X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+            Location:
+              schema: { type: string, example: /api/v1/users/me }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RegisteredUser' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409':
+          description: '`EMAIL_ALREADY_REGISTERED` or `IDENTITY_COLLISION` (visually identical e-mail).'
+          headers:
+            X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                timestamp: '2026-11-19T15:30:00Z'
+                status: 409
+                error: Conflict
+                code: IDENTITY_COLLISION
+                message: An account with a visually identical e-mail already exists.
+                path: /api/v1/auth/register
+                correlationId: 7d0f3c1a-4b8e-4f0e-9d4c-2a1b3c4d5e6f
+                details: [{ field: email, issue: confusable with an existing account }]
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/IdpUnavailable' }
+  /api/v1/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Log in and obtain an RS256 access token valid for 60 minutes
+      description: |
+        Password grant against Keycloak through the confidential client `cafeteria-gateway`. Intended for
+        Postman/Newman and server-side clients. Browser front-ends must use the Authorization Code + PKCE
+        flow through their own BFF (see the integration guide).
+      security: []
+      operationId: login
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+            example: { email: ana.perez@uptc.edu.co, password: Cafeteria2026! }
+      responses:
+        '200':
+          description: Tokens issued.
+          headers:
+            X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401':
+          description: '`INVALID_CREDENTIALS` (wrong e-mail/password or account temporarily locked by brute-force protection).'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/IdpUnavailable' }
+  /api/v1/auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Exchange a refresh token (rotated on every use)
+      security: []
+      operationId: refresh
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200':
+          description: New token set.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/IdpUnavailable' }
+  /api/v1/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: End the Keycloak SSO session (global logout)
+      security: []
+      operationId: logout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '204': { description: Session ended. }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/IdpUnavailable' }
+  /api/v1/auth/public-key:
+    get:
+      tags: [Authentication]
+      summary: Public keys that sign every access token
+      description: Same keys as the standard JWKS endpoint (`jwksUri`), also given as PEM.
+      security: []
+      operationId: getPublicKey
+      responses:
+        '200':
+          description: Signing keys.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicKeyResponse' }
+        '503': { $ref: '#/components/responses/ServiceNotReady' }
+  /api/v1/users/me:
+    get:
+      tags: [Users]
+      summary: Authenticated user's data (any role)
+      operationId: getMe
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Current user, read from the verified token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CurrentUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/v1/admin/events:
+    get:
+      tags: [Audit]
+      summary: Keycloak user events (ADMIN)
+      description: |
+        Login, registration and token events recorded by Keycloak, newest first (30-day retention).
+        Useful types: LOGIN, LOGIN_ERROR, REGISTER, REGISTER_ERROR, LOGOUT, CODE_TO_TOKEN_ERROR,
+        REFRESH_TOKEN_ERROR (refresh-token reuse), CLIENT_LOGIN (service accounts), USER_DISABLED_BY_TEMPORARY_LOCKOUT.
+      operationId: listEvents
+      parameters:
+        - { name: type, in: query, schema: { type: array, items: { type: string, pattern: '^[A-Z][A-Z0-9_]{1,63}$' } }, style: form, explode: true }
+        - { name: client, in: query, schema: { type: string, example: group-a-bff } }
+        - { name: user, in: query, schema: { type: string, format: uuid } }
+        - { name: ip, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: first, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: max, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 50 } }
+      responses:
+        '200':
+          description: Events page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: { type: integer }
+                  first: { type: string }
+                  max: { type: string }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        time: { type: integer, description: epoch milliseconds }
+                        type: { type: string, example: LOGIN_ERROR }
+                        clientId: { type: string }
+                        userId: { type: string }
+                        sessionId: { type: string }
+                        ipAddress: { type: string, description: real client IP (forwarded by the gateway) }
+                        error: { type: string, example: invalid_user_credentials }
+                        details: { type: object, additionalProperties: { type: string } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: '`FORBIDDEN` - only ADMIN.'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503': { $ref: '#/components/responses/IdpUnavailable' }
+  /api/v1/admin/admin-events:
+    get:
+      tags: [Audit]
+      summary: Keycloak administration events (ADMIN)
+      description: Who created users, granted roles or changed clients.
+      operationId: listAdminEvents
+      parameters:
+        - { name: operation, in: query, schema: { type: array, items: { type: string, enum: [CREATE, UPDATE, DELETE, ACTION] } }, style: form, explode: true }
+        - { name: resource, in: query, schema: { type: array, items: { type: string, example: USER } }, style: form, explode: true }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: first, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: max, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 50 } }
+      responses:
+        '200':
+          description: Events page (items have time, operationType, resourceType, resourcePath, authDetails).
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: '`FORBIDDEN` - only ADMIN.' }
+        '503': { $ref: '#/components/responses/IdpUnavailable' }
+  /health:
+    get:
+      tags: [Health]
+      summary: Gateway liveness
+      security: []
+      responses:
+        '200':
+          description: Gateway is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: UP }
+                  service: { type: string, example: api-gateway }
+  /health/auth:
+    get:
+      tags: [Health]
+      summary: Auth service readiness (the other teams' health is exposed at /health/menu, /health/orders, /health/payments, /health/notifications)
+      security: []
+      responses:
+        '200':
+          description: Ready. `status` is `DEGRADED` when Keycloak is unreachable but issued tokens are still verified.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+        '503': { $ref: '#/components/responses/ServiceNotReady' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT (RS256, issuer https://cafe-login.yung-accountant.com/realms/cafeteria, audience cafeteria-api)
+  parameters:
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: UUID propagated end to end. The gateway generates one when it is missing or malformed.
+      schema: { type: string, format: uuid }
+  headers:
+    CorrelationId:
+      description: Correlation ID of the request.
+      schema: { type: string, format: uuid }
+  responses:
+    ValidationError:
+      description: '`VALIDATION_ERROR` (format) or `UNICODE_REJECTED` (malformed/overlong UTF-8, invisible or bidi characters, NFKC collisions, homographs).'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            timestamp: '2026-11-19T15:30:00Z'
+            status: 400
+            error: Bad Request
+            code: UNICODE_REJECTED
+            message: The request contains Unicode characters that are not allowed.
+            path: /api/v1/auth/register
+            correlationId: 7d0f3c1a-4b8e-4f0e-9d4c-2a1b3c4d5e6f
+            details:
+              - field: email
+                issue: contains compatibility characters (e.g. ª, ﬁ, full-width or superscript letters) that would collide with another value after normalization
+    Unauthorized:
+      description: '`UNAUTHORIZED` - missing, malformed, expired or untrusted token.'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            timestamp: '2026-11-19T15:30:00Z'
+            status: 401
+            error: Unauthorized
+            code: UNAUTHORIZED
+            message: A valid bearer token is required.
+            path: /api/v1/orders
+            correlationId: 7d0f3c1a-4b8e-4f0e-9d4c-2a1b3c4d5e6f
+            details: []
+    RateLimited:
+      description: '`RATE_LIMITED` - wait the number of seconds in `Retry-After`.'
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    PayloadTooLarge:
+      description: '`PAYLOAD_TOO_LARGE` (16 KB for auth bodies, 1 MB at the gateway).'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    UnsupportedMediaType:
+      description: '`UNSUPPORTED_MEDIA_TYPE` - only application/json in UTF-8.'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    IdpUnavailable:
+      description: '`IDP_UNAVAILABLE` - Keycloak is unreachable (circuit open); retry after `Retry-After`.'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ServiceNotReady:
+      description: '`SERVICE_NOT_READY`'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+  schemas:
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password, fullName]
+      properties:
+        email:
+          type: string
+          maxLength: 254
+          description: ASCII local part; the domain may be an IDN (stored as Punycode).
+          example: ana.perez@uptc.edu.co
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          format: password
+          description: Must already be in PRECIS OpaqueString form (NFC, no control or invisible characters).
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 80
+          description: Letters of a single script, spaces, apostrophes, hyphens and periods.
+          example: Ana Pérez
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, maxLength: 254 }
+        password: { type: string, format: password, maxLength: 128 }
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string }
+    TokenResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn, refreshToken, refreshExpiresIn]
+      properties:
+        accessToken: { type: string, description: RS256 JWT }
+        tokenType: { type: string, enum: [Bearer] }
+        expiresIn: { type: integer, example: 3600, description: Access token lifetime in seconds (1 hour). }
+        refreshToken:
+          type: string
+          description: Rotated on every use; the previous refresh token stops working.
+        refreshExpiresIn:
+          type: integer
+          example: 7200
+          description: |
+            Seconds left for this refresh token. The SSO session expires after 2 hours without activity
+            (idle timeout 7200 s) or 24 hours after login (max lifespan 86400 s), whichever comes first.
+    RegisteredUser:
+      type: object
+      required: [id, email, fullName, role, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, example: ana.perez@uptc.edu.co }
+        fullName: { type: string, example: Ana Pérez }
+        role: { type: string, enum: [CUSTOMER] }
+        createdAt: { type: string, format: date-time }
+    CurrentUser:
+      type: object
+      required: [id, email, role, roles]
+      properties:
+        id: { type: string, format: uuid, description: Same value the gateway sends as X-User-ID }
+        email: { type: string }
+        fullName: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/Role' }
+    Role:
+      type: string
+      enum: [CUSTOMER, CAFETERIA, ADMIN, SERVICE]
+    PublicKeyResponse:
+      type: object
+      required: [issuer, algorithm, jwksUri, keys]
+      properties:
+        issuer: { type: string, example: https://cafe-login.yung-accountant.com/realms/cafeteria }
+        algorithm: { type: string, enum: [RS256] }
+        jwksUri: { type: string, example: https://cafe-login.yung-accountant.com/realms/cafeteria/protocol/openid-connect/certs }
+        keys:
+          type: array
+          items:
+            type: object
+            properties:
+              kid: { type: string }
+              alg: { type: string, enum: [RS256] }
+              use: { type: string, enum: [sig] }
+              publicKeyPem: { type: string }
+    Health:
+      type: object
+      properties:
+        status: { type: string, enum: [UP, DEGRADED] }
+        service: { type: string, example: auth-service }
+        timestamp: { type: string, format: date-time }
+        checks:
+          type: object
+          additionalProperties: { type: string, enum: [UP, DOWN] }
+    ErrorResponse:
+      type: object
+      description: Common error format agreed by the five services.
+      additionalProperties: false
+      required: [timestamp, status, error, code, message, path, correlationId, details]
+      properties:
+        timestamp: { type: string, format: date-time }
+        status: { type: integer }
+        error: { type: string }
+        code:
+          type: string
+          pattern: '^[A-Z][A-Z0-9_]*$'
+          description: |
+            Gateway/Auth codes: VALIDATION_ERROR, UNICODE_REJECTED, UNSUPPORTED_MEDIA_TYPE, PAYLOAD_TOO_LARGE,
+            INVALID_CREDENTIALS, EMAIL_ALREADY_REGISTERED, IDENTITY_COLLISION, UNAUTHORIZED, FORBIDDEN,
+            ROUTE_NOT_FOUND, METHOD_NOT_ALLOWED, RATE_LIMITED, IDP_UNAVAILABLE, SERVICE_NOT_READY,
+            UPSTREAM_UNAVAILABLE, SERVICE_UNAVAILABLE, UPSTREAM_TIMEOUT, INTERNAL_ERROR.
+            Upstream failures are always reported with HTTP 503 (never 502/504, whose bodies Cloudflare
+            replaces with its own page); UPSTREAM_UNAVAILABLE / UPSTREAM_TIMEOUT tell them apart.
+        message: { type: string }
+        path: { type: string }
+        correlationId: { type: string, format: uuid }
+        details:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, issue]
+            properties:
+              field: { type: string }
+              issue: { type: string }
+x-gateway-routes:
+  - { method: POST, path: /api/v1/auth/*, upstream: auth, roles: [PUBLIC] }
+  - { method: GET, path: /api/v1/users/me, upstream: auth, roles: [CUSTOMER, CAFETERIA, ADMIN, SERVICE] }
+  - { method: GET, path: /api/v1/admin/events, upstream: auth, roles: [ADMIN] }
+  - { method: GET, path: /api/v1/admin/admin-events, upstream: auth, roles: [ADMIN] }
+  - { method: GET, path: /api/v1/products, upstream: MENU_UPSTREAM, roles: [CUSTOMER, CAFETERIA, ADMIN] }
+  - { method: GET, path: '/api/v1/products/{id}', upstream: MENU_UPSTREAM, roles: [CUSTOMER, CAFETERIA, ADMIN, SERVICE] }
+  - { method: POST, path: /api/v1/products, upstream: MENU_UPSTREAM, roles: [ADMIN] }
+  - { method: PUT, path: '/api/v1/products/{id}', upstream: MENU_UPSTREAM, roles: [ADMIN] }
+  - { method: DELETE, path: '/api/v1/products/{id}', upstream: MENU_UPSTREAM, roles: [ADMIN] }
+  - { method: PATCH, path: '/api/v1/products/{id}/availability', upstream: MENU_UPSTREAM, roles: [CAFETERIA, ADMIN] }
+  - { method: POST, path: /api/v1/orders, upstream: ORDERS_UPSTREAM, roles: [CUSTOMER] }
+  - { method: GET, path: /api/v1/orders, upstream: ORDERS_UPSTREAM, roles: [CUSTOMER, CAFETERIA, ADMIN] }
+  - { method: GET, path: '/api/v1/orders/{id}', upstream: ORDERS_UPSTREAM, roles: [CUSTOMER, CAFETERIA, ADMIN] }
+  - { method: POST, path: '/api/v1/orders/{id}/pay', upstream: ORDERS_UPSTREAM, roles: [CUSTOMER] }
+  - { method: PATCH, path: '/api/v1/orders/{id}/status', upstream: ORDERS_UPSTREAM, roles: [CAFETERIA, ADMIN] }
+  - { method: POST, path: '/api/v1/orders/{id}/cancel', upstream: ORDERS_UPSTREAM, roles: [CUSTOMER] }
+  - { method: POST, path: /api/v1/payments, upstream: PAYMENTS_UPSTREAM, roles: [SERVICE] }
+  - { method: GET, path: '/api/v1/payments/{id}', upstream: PAYMENTS_UPSTREAM, roles: [CUSTOMER, ADMIN] }
+  - { method: GET, path: /api/v1/wallets/me, upstream: PAYMENTS_UPSTREAM, roles: [CUSTOMER] }
+  - { method: POST, path: '/api/v1/wallets/{userId}/top-ups', upstream: PAYMENTS_UPSTREAM, roles: [ADMIN] }
+  - { method: POST, path: /api/v1/notifications, upstream: NOTIFICATIONS_UPSTREAM, roles: [SERVICE] }
+  - { method: GET, path: /api/v1/notifications, upstream: NOTIFICATIONS_UPSTREAM, roles: [CUSTOMER] }
+  - { method: PATCH, path: '/api/v1/notifications/{id}/read', upstream: NOTIFICATIONS_UPSTREAM, roles: [CUSTOMER] }

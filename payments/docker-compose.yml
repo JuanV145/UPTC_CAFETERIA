@@ -1,0 +1,67 @@
+name: payments-service
+
+services:
+  payments-db:
+    image: postgres:16-alpine
+    container_name: payments-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-payments}
+      POSTGRES_USER: ${POSTGRES_USER:-payments}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payments}
+    volumes:
+      - payments-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-payments} -d ${POSTGRES_DB:-payments}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - internal
+
+  payments-service:
+    build: .
+    image: cafeteria/payments:latest
+    container_name: payments-service
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8083}:8083"
+    environment:
+      PORT: ${PORT:-8083}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@payments-db:5432/${POSTGRES_DB:-payments}}
+      GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET:-dev-gateway-secret}
+      INITIAL_WALLET_BALANCE: ${INITIAL_WALLET_BALANCE:-50000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DB_CONNECT_ATTEMPTS: ${DB_CONNECT_ATTEMPTS:-10}
+      DB_RETRY_INITIAL_SECONDS: ${DB_RETRY_INITIAL_SECONDS:-0.5}
+      DB_RETRY_MAX_SECONDS: ${DB_RETRY_MAX_SECONDS:-8.0}
+    depends_on:
+      payments-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8083\")}/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - internal
+      - edge
+
+networks:
+  internal:
+    internal: true
+  edge: {}
+
+volumes:
+  payments-db-data:

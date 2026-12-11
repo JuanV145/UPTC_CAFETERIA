@@ -1,0 +1,42 @@
+# TLS proxy of the Orders Service (profile `caddy` of docker-compose.prod.yml).
+{
+	admin off
+	log {
+		output stdout
+		# Caddy logs request headers: the shared secret must never reach the logs.
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Gateway-Secret delete
+			}
+		}
+	}
+}
+
+{$ORDERS_DOMAIN} {
+	# Cloudflare Origin Certificate, SSL mode "Full (strict)". Only Cloudflare trusts
+	# it: the DNS record must be proxied (orange cloud).
+	tls /certs/cert.pem /certs/key.pem
+
+	# Alternative: Let's Encrypt certificate (ACME). Remove the `tls` line above and
+	# Caddy requests it alone. Needed when the gateway connects without the Cloudflare
+	# proxy; port 80 must then be open to everyone for the challenge (FIREWALL.md).
+	#   tls admin@example.com
+
+	log
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+		-Via
+	}
+
+	request_body {
+		max_size 1MB
+	}
+
+	reverse_proxy orders-service:8082
+}

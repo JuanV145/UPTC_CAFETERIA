@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.env
+.env.*
+!.env.example
+*.db
+# Output of quality-tests/measure.py
+quality-tests/results/
+# Cloudflare quick tunnel: logs, PID and current URL (deploy\start-prod-tunnel.ps1)
+deploy/runtime/
+deploy/*.log
+# TLS certificates of the production proxy
+deploy/certs/
+*.pem
+*.key

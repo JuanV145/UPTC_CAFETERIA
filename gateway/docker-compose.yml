@@ -1,0 +1,302 @@
+# Team D platform stack (VPS MTTO-INVERTRAC): API Gateway + Authentication.
+# Only Caddy publishes ports; Keycloak, the auth service and PostgreSQL live on the internal network.
+#   docker compose --env-file .env up -d --build
+
+name: cafeteria-platform
+
+services:
+  caddy:
+    build: .
+    image: cafeteria/gateway:latest
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_HOST: ${API_HOST}
+      LOGIN_HOST: ${LOGIN_HOST}
+      APP_HOST: ${APP_HOST}
+      RATE_LIMIT_APP_PER_MINUTE: ${RATE_LIMIT_APP_PER_MINUTE:-300}
+      TLS_MODE: ${TLS_MODE:-origin}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES}
+      ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS:-127.0.0.1/32}
+      MENU_UPSTREAM: ${MENU_UPSTREAM}
+      ORDERS_UPSTREAM: ${ORDERS_UPSTREAM}
+      PAYMENTS_UPSTREAM: ${PAYMENTS_UPSTREAM}
+      NOTIFICATIONS_UPSTREAM: ${NOTIFICATIONS_UPSTREAM}
+      GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET}
+      RATE_LIMIT_API_PER_MINUTE: ${RATE_LIMIT_API_PER_MINUTE:-120}
+      RATE_LIMIT_AUTH_PER_MINUTE: ${RATE_LIMIT_AUTH_PER_MINUTE:-20}
+    volumes:
+      - ${CERTS_DIR:-./certs}:/certs:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      auth:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    networks: [edge, platform]
+    mem_limit: 256m
+
+  auth:
+    build: ../auth
+    image: cafeteria/auth:latest
+    restart: unless-stopped
+    environment:
+      PORT: "8090"
+      DATABASE_URL: postgres://auth:${AUTH_DB_PASSWORD}@postgres:5432/auth?sslmode=disable
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_REALM: cafeteria
+      TOKEN_ISSUER: https://${LOGIN_HOST}/realms/cafeteria
+      TOKEN_AUDIENCE: cafeteria-api
+      ALLOWED_CLIENTS: cafeteria-gateway,group-a-bff,group-b-bff,group-c-bff,group-d-bff,svc-orders
+      KC_GATEWAY_CLIENT_SECRET: ${KC_GATEWAY_CLIENT_SECRET}
+      KC_AUTH_ADMIN_CLIENT_SECRET: ${KC_AUTH_ADMIN_CLIENT_SECRET}
+      ALLOWED_EMAIL_DOMAINS: ${ALLOWED_EMAIL_DOMAINS:-}
+      LOGIN_RATE_PER_MINUTE: ${LOGIN_RATE_PER_MINUTE:-5}
+      REGISTER_RATE_PER_MINUTE: ${REGISTER_RATE_PER_MINUTE:-3}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    networks: [platform]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+
+  frontend:
+    # Web app of group D: React SPA served by its BFF (login with Keycloak, session on the server,
+    # /api/v1 proxy to the gateway). It reaches Keycloak and the gateway through their public hosts
+    # (Cloudflare), so it needs the "edge" network; Caddy reaches it on the same network.
+    build: ../frontend
+    image: cafeteria/frontend:latest
+    restart: unless-stopped
+    environment:
+      PORT: "8787"
+      STATIC_DIR: /app/dist
+      PUBLIC_ORIGIN: ${GROUP_D_ORIGIN}
+      OIDC_ISSUER: https://${LOGIN_HOST}/realms/cafeteria
+      OIDC_CLIENT_ID: group-d-bff
+      OIDC_CLIENT_SECRET: ${KC_GROUP_D_BFF_SECRET}
+      API_BASE: https://${API_HOST}
+    networks: [edge]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 160m
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    restart: unless-stopped
+    command: ["start", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HOSTNAME: https://${LOGIN_HOST}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      # JSON logs so Filebeat/Elasticsearch can index them (Keycloak events included)
+      KC_LOG_CONSOLE_OUTPUT: json
+      KC_HEALTH_ENABLED: "true"
+      KC_CACHE: local
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-platform-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD}
+      JAVA_OPTS_KC_HEAP: "-XX:InitialRAMPercentage=25 -XX:MaxRAMPercentage=65"
+      # Realm import placeholders (${VAR} inside realm-cafeteria.json)
+      KC_GATEWAY_CLIENT_SECRET: ${KC_GATEWAY_CLIENT_SECRET}
+      KC_AUTH_ADMIN_CLIENT_SECRET: ${KC_AUTH_ADMIN_CLIENT_SECRET}
+      KC_GROUP_A_BFF_SECRET: ${KC_GROUP_A_BFF_SECRET}
+      KC_GROUP_B_BFF_SECRET: ${KC_GROUP_B_BFF_SECRET}
+      KC_GROUP_C_BFF_SECRET: ${KC_GROUP_C_BFF_SECRET}
+      KC_GROUP_D_BFF_SECRET: ${KC_GROUP_D_BFF_SECRET}
+      KC_SVC_ORDERS_SECRET: ${KC_SVC_ORDERS_SECRET}
+      GROUP_A_ORIGIN: ${GROUP_A_ORIGIN}
+      GROUP_B_ORIGIN: ${GROUP_B_ORIGIN}
+      GROUP_C_ORIGIN: ${GROUP_C_ORIGIN}
+      GROUP_D_ORIGIN: ${GROUP_D_ORIGIN}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
+      SEED_CAFETERIA_EMAIL: ${SEED_CAFETERIA_EMAIL}
+      SEED_CAFETERIA_PASSWORD: ${SEED_CAFETERIA_PASSWORD}
+    volumes:
+      - ../auth/keycloak/realm-cafeteria.json:/opt/keycloak/data/import/realm-cafeteria.json:ro
+      - ../auth/keycloak/themes/cafeteria:/opt/keycloak/themes/cafeteria:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [platform]
+    mem_limit: 1280m
+    healthcheck:
+      # The image has no curl: raw HTTP over bash /dev/tcp against the management port.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 90s
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../auth/keycloak/postgres:/docker-entrypoint-initdb.d:ro
+    networks: [platform]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d keycloak && pg_isready -U postgres -d auth"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  db-backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    # Nightly logical backup of both databases, 7 days retained.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        while true; do
+        ts=$$(date +%Y%m%d-%H%M%S);
+        pg_dumpall --clean --if-exists | gzip > /backups/platform-$$ts.sql.gz
+        && echo "backup ok $$ts" || echo "backup FAILED $$ts";
+        find /backups -name 'platform-*.sql.gz' -mtime +7 -delete;
+        sleep 86400;
+        done
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [platform]
+    mem_limit: 128m
+
+  # ---------------------------------------------------------------------------
+  # Log platform (profile "observability"): Filebeat -> Elasticsearch -> Kibana.
+  # Enable with COMPOSE_PROFILES=observability in .env. Kibana: https://LOGIN_HOST/logs
+  # ---------------------------------------------------------------------------
+  elasticsearch:
+    profiles: ["observability"]
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION:-8.18.2}
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      cluster.name: cafeteria-logs
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      xpack.ml.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+      # Small disk: thresholds in absolute free space instead of percentages
+      cluster.routing.allocation.disk.watermark.low: 2gb
+      cluster.routing.allocation.disk.watermark.high: 1gb
+      cluster.routing.allocation.disk.watermark.flood_stage: 512mb
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    networks: [platform]
+    mem_limit: 1280m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -u elastic:$$ELASTIC_PASSWORD http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  kibana:
+    profiles: ["observability"]
+    image: docker.elastic.co/kibana/kibana:${ELASTIC_VERSION:-8.18.2}
+    restart: unless-stopped
+    environment:
+      SERVER_NAME: cafeteria-logs
+      SERVER_BASEPATH: /logs
+      SERVER_REWRITEBASEPATH: "true"
+      SERVER_PUBLICBASEURL: https://${LOGIN_HOST}/logs
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD}
+      XPACK_SECURITY_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}
+      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}
+      XPACK_REPORTING_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}
+      XPACK_SECURITY_SECURECOOKIES: "true"
+      TELEMETRY_OPTIN: "false"
+      TELEMETRY_ENABLED: "false"
+      NEWSFEED_ENABLED: "false"
+      NODE_OPTIONS: "--max-old-space-size=700"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks: [platform]
+    mem_limit: 1024m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://localhost:5601/logs/api/status | grep -qE '200|401'"]
+      interval: 20s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
+  es-setup:
+    profiles: ["observability"]
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION:-8.18.2}
+    restart: "no"
+    entrypoint: ["/bin/bash", "/setup/setup.sh"]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD}
+      FILEBEAT_WRITER_PASSWORD: ${FILEBEAT_WRITER_PASSWORD}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}
+      LOGIN_HOST: ${LOGIN_HOST}
+    volumes:
+      - ./observability/setup.sh:/setup/setup.sh:ro
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks: [platform]
+
+  filebeat:
+    profiles: ["observability"]
+    image: docker.elastic.co/beats/filebeat:${ELASTIC_VERSION:-8.18.2}
+    restart: unless-stopped
+    user: root
+    command: ["filebeat", "-e", "--strict.perms=false"]
+    environment:
+      FILEBEAT_WRITER_PASSWORD: ${FILEBEAT_WRITER_PASSWORD}
+    volumes:
+      - ./observability/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - filebeat-data:/usr/share/filebeat/data
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks: [platform]
+    mem_limit: 256m
+
+networks:
+  # edge: the only network with Internet egress (Caddy reaches the other teams' VPS).
+  edge: {}
+  # platform: no egress at all; Keycloak, auth, PostgreSQL and backups are reachable only from Caddy.
+  platform:
+    internal: true
+
+volumes:
+  postgres-data: {}
+  caddy-data: {}
+  caddy-config: {}
+  es-data: {}
+  filebeat-data: {}

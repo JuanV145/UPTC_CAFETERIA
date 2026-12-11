@@ -1,0 +1,693 @@
+openapi: 3.0.3
+
+info:
+  title: University Cafeteria Payments Service API
+  version: 1.0.0
+  description: |
+    Contract-first REST API for the university cafeteria Payments Service.
+
+    The service owns customer wallets, simulated balances, payments, and
+    balance top-ups. All monetary values are strictly positive integer amounts
+    expressed in Colombian pesos, COP; floating-point values and booleans are
+    never accepted for money. A wallet is created atomically on first access
+    (`GET /api/v1/wallets/me`, `POST /api/v1/payments`, or
+    `POST /api/v1/wallets/{userId}/top-ups`) with an initial balance of
+    50000 COP.
+
+    External requests are authenticated by the API Gateway with an RS256 JWT
+    bearer token. After token validation and route policy enforcement, the
+    gateway strips any client-supplied identity/secret headers and injects:
+    - `X-Gateway-Secret`: shared secret verified in constant time
+      (`hmac.compare_digest`). Every `/api/v1/*` route fails closed with
+      `401 UNAUTHORIZED` when the secret is unconfigured, missing, or invalid.
+    - `X-User-ID`: validated UUID identifying the authenticated caller.
+    - `X-User-Role`: caller role in `{CUSTOMER, CAFETERIA, ADMIN, SERVICE}`.
+    - `X-Correlation-ID`: UUID preserved across logs and returned on every response.
+
+    The `POST /api/v1/payments` operation is restricted to the `SERVICE` role
+    (used by the Orders Service `svc-orders` through the API Gateway). Because
+    `X-User-ID` belongs to the service account, `POST /api/v1/payments` always
+    debits `body.userId` and never `X-User-ID`.
+
+    Validation errors always return HTTP `400 VALIDATION_ERROR` (never `422`),
+    reserving `422 INSUFFICIENT_BALANCE` exclusively for insufficient funds.
+    A `422 INSUFFICIENT_BALANCE` response rolls back cleanly without saving a
+    blocking record for `orderId`, allowing retries after a wallet top-up.
+  contact:
+    name: Team C - Payments Service
+
+servers:
+  - url: http://localhost:8080
+    description: Local API Gateway
+  - url: http://localhost:8083
+    description: Local Payments Service
+
+tags:
+  - name: Payments
+    description: Payment requests and payment details.
+  - name: Wallets
+    description: Customer balances and balance top-ups.
+  - name: Health
+    description: Service readiness information.
+
+security:
+  - bearerAuth: []
+  - gatewaySecret: []
+    gatewayUserId: []
+    gatewayUserRole: []
+
+paths:
+  /health:
+    get:
+      tags:
+        - Health
+      summary: Check service readiness
+      description: Executes `SELECT 1` against PostgreSQL and returns service readiness. Public endpoint (no `X-Gateway-Secret` required).
+      operationId: getHealth
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The service is ready.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+              example:
+                status: UP
+                service: payments-service
+                timestamp: '2026-11-18T15:30:00Z'
+        '503':
+          description: The service is running but is not ready to receive traffic.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                timestamp: '2026-11-18T15:30:00Z'
+                status: 503
+                error: Service Unavailable
+                code: SERVICE_NOT_READY
+                message: The Payments Service is not ready.
+                path: /health
+                correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+                details: []
+
+  /api/v1/payments:
+    post:
+      tags:
+        - Payments
+      summary: Request a payment, internal
+      description: |
+        Charges the order amount to the wallet of `body.userId` (not `X-User-ID`).
+        Only callers with the `SERVICE` role may invoke this operation.
+
+        If an `APPROVED` payment already exists for `orderId`, it is returned
+        idempotently (`201` with `Location`) without charging again.
+
+        Otherwise, the wallet is auto-created with 50000 COP if absent and
+        locked with `SELECT ... FOR UPDATE`. If the balance is sufficient, the
+        amount is deducted and the `APPROVED` payment is committed. If the
+        balance is insufficient, the transaction rolls back cleanly with HTTP
+        `422 INSUFFICIENT_BALANCE` without persisting a blocking record for
+        `orderId`, so a retry after an `ADMIN` top-up can succeed.
+      operationId: createPayment
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
+            example:
+              orderId: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+              userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+              amount: 16000
+      responses:
+        '201':
+          description: The payment was approved and deducted, or an existing approved payment for `orderId` was returned idempotently.
+          headers:
+            Location:
+              description: URI of the approved payment.
+              schema:
+                type: string
+                format: uri-reference
+              example: /api/v1/payments/5c9d3b7e-8a41-4d0f-9e2b-7a6f1c3d4e55
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+              example:
+                id: 5c9d3b7e-8a41-4d0f-9e2b-7a6f1c3d4e55
+                orderId: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+                userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                amount: 16000
+                status: APPROVED
+                remainingBalance: 34000
+                createdAt: '2026-11-19T01:05:48Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/InsufficientBalance'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/payments/{paymentId}:
+    parameters:
+      - $ref: '#/components/parameters/PaymentId'
+
+    get:
+      tags:
+        - Payments
+      summary: Get a payment
+      description: |
+        Returns a payment by identifier. Only the payment owner (`CUSTOMER`
+        matching `payment.userId`) or a user with the `ADMIN` role may perform
+        this operation. Callers with `CAFETERIA` or `SERVICE` roles, or a
+        `CUSTOMER` requesting another user's payment, receive `403 FORBIDDEN`.
+      operationId: getPaymentById
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The payment was retrieved successfully.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+              example:
+                id: 5c9d3b7e-8a41-4d0f-9e2b-7a6f1c3d4e55
+                orderId: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+                userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                amount: 16000
+                status: APPROVED
+                remainingBalance: 34000
+                createdAt: '2026-11-19T01:05:48Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/PaymentNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/wallets/me:
+    get:
+      tags:
+        - Wallets
+      summary: Get my wallet
+      description: |
+        Returns the wallet of the authenticated user identified by `X-User-ID`.
+        The wallet is created atomically with an initial balance of 50000 COP if
+        it does not exist yet. Only users with the `CUSTOMER` role may perform
+        this operation.
+      operationId: getMyWallet
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The wallet was retrieved successfully.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+              example:
+                userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                balance: 50000
+                updatedAt: '2026-11-19T01:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/wallets/{userId}/top-ups:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+
+    post:
+      tags:
+        - Wallets
+      summary: Top up a customer wallet
+      description: |
+        Adds a strictly positive integer COP amount to the wallet of `userId`.
+        The wallet is created atomically with 50000 COP first when it does not
+        exist. Only users with the `ADMIN` role may perform this operation.
+      operationId: createTopUp
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTopUpRequest'
+            example:
+              amount: 20000
+      responses:
+        '201':
+          description: The top-up was applied and the updated wallet is returned.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+              example:
+                userId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                balance: 70000
+                updatedAt: '2026-11-19T02:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 JWT issued by the Authentication Service and validated by the API Gateway.
+    gatewaySecret:
+      type: apiKey
+      in: header
+      name: X-Gateway-Secret
+      description: Shared secret injected by the API Gateway (`GATEWAY_SHARED_SECRET`). Verified in constant time on every `/api/v1/*` request.
+    gatewayUserId:
+      type: apiKey
+      in: header
+      name: X-User-ID
+      description: Validated UUID identifying the authenticated caller (or `svc-orders` for `SERVICE` calls), injected by the API Gateway.
+    gatewayUserRole:
+      type: apiKey
+      in: header
+      name: X-User-Role
+      description: Trusted caller role injected by the API Gateway (`CUSTOMER`, `CAFETERIA`, `ADMIN`, or `SERVICE`).
+
+  parameters:
+    PaymentId:
+      name: paymentId
+      in: path
+      required: true
+      description: Unique payment identifier.
+      schema:
+        type: string
+        format: uuid
+      example: 5c9d3b7e-8a41-4d0f-9e2b-7a6f1c3d4e55
+
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: UUID identifier of the customer who owns the wallet.
+      schema:
+        type: string
+        format: uuid
+      example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: |
+        Optional request correlation identifier. A valid UUID is preserved; if
+        missing or invalid, a UUID v4 is generated and echoed in the response.
+      schema:
+        type: string
+      example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+
+  headers:
+    CorrelationId:
+      description: Correlation identifier used to trace the request across services.
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+
+  schemas:
+    PaymentStatus:
+      type: string
+      description: Result of a persisted payment.
+      enum:
+        - APPROVED
+      example: APPROVED
+
+    Payment:
+      type: object
+      description: A payment managed by the Payments Service.
+      additionalProperties: false
+      required:
+        - id
+        - orderId
+        - userId
+        - amount
+        - status
+        - remainingBalance
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: Unique payment identifier.
+          example: 5c9d3b7e-8a41-4d0f-9e2b-7a6f1c3d4e55
+        orderId:
+          type: string
+          description: Identifier of the order being paid. At most one approved payment exists per order.
+          example: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+        userId:
+          type: string
+          format: uuid
+          description: UUID identifier of the customer who pays.
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Charged amount as an integer in Colombian pesos, COP.
+          example: 16000
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        remainingBalance:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Wallet balance after the payment, in COP.
+          example: 34000
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Date and time when the payment was created.
+          example: '2026-11-19T01:05:48Z'
+
+    CreatePaymentRequest:
+      type: object
+      description: Data required to request a payment. Extra properties are forbidden.
+      additionalProperties: false
+      required:
+        - orderId
+        - userId
+        - amount
+      properties:
+        orderId:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '\S'
+          example: b7e1c0a2-1f3d-4c55-9a8e-2f6d7c1a9b10
+        userId:
+          type: string
+          format: uuid
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          description: Strict positive integer amount to charge in Colombian pesos, COP.
+          example: 16000
+
+    Wallet:
+      type: object
+      description: Simulated wallet of a customer.
+      additionalProperties: false
+      required:
+        - userId
+        - balance
+        - updatedAt
+      properties:
+        userId:
+          type: string
+          format: uuid
+          description: UUID identifier of the wallet owner.
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        balance:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Current balance as an integer in Colombian pesos, COP.
+          example: 50000
+        updatedAt:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Date and time of the most recent balance change.
+          example: '2026-11-19T01:00:00Z'
+
+    CreateTopUpRequest:
+      type: object
+      description: Data required to top up a wallet. Extra properties are forbidden.
+      additionalProperties: false
+      required:
+        - amount
+      properties:
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          description: Strict positive integer amount to add in Colombian pesos, COP.
+          example: 20000
+
+    HealthStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - service
+        - timestamp
+      properties:
+        status:
+          type: string
+          enum:
+            - UP
+          example: UP
+        service:
+          type: string
+          enum:
+            - payments-service
+          example: payments-service
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-11-18T15:30:00Z'
+
+    ErrorDetail:
+      type: object
+      description: Additional information about one invalid input value.
+      additionalProperties: false
+      required:
+        - field
+        - issue
+      properties:
+        field:
+          type: string
+          description: Request field that caused the error.
+          example: amount
+        issue:
+          type: string
+          description: Human-readable explanation of the field error.
+          example: Input should be greater than 0
+
+    ErrorResponse:
+      type: object
+      description: Common error response returned by the service.
+      additionalProperties: false
+      required:
+        - timestamp
+        - status
+        - error
+        - code
+        - message
+        - path
+        - correlationId
+        - details
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-11-18T15:30:00Z'
+        status:
+          type: integer
+          format: int32
+          minimum: 400
+          maximum: 599
+          example: 422
+        error:
+          type: string
+          description: Standard HTTP error name.
+          example: Unprocessable Content
+        code:
+          type: string
+          pattern: '^[A-Z][A-Z0-9_]*$'
+          description: Stable, machine-readable application error code.
+          example: INSUFFICIENT_BALANCE
+        message:
+          type: string
+          description: Human-readable error message intended for API consumers.
+          example: The wallet balance is not enough to pay the order.
+        path:
+          type: string
+          description: Request path that produced the error.
+          example: /api/v1/payments
+        correlationId:
+          type: string
+          format: uuid
+          description: Identifier used to correlate logs across services.
+          example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+        details:
+          type: array
+          description: Field-level errors. The array is empty when the error is not caused by request fields.
+          items:
+            $ref: '#/components/schemas/ErrorDetail'
+
+  responses:
+    BadRequest:
+      description: The request is malformed or contains invalid values (`VALIDATION_ERROR`). Never returns 422 for schema validation.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 400
+            error: Bad Request
+            code: VALIDATION_ERROR
+            message: One or more request fields are invalid.
+            path: /api/v1/payments
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details:
+              - field: amount
+                issue: Input should be greater than 0
+
+    Unauthorized:
+      description: Gateway secret is unconfigured/missing/invalid or identity headers (`X-User-ID`, `X-User-Role`) are missing or invalid.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 401
+            error: Unauthorized
+            code: UNAUTHORIZED
+            message: A valid bearer token is required.
+            path: /api/v1/wallets/me
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    Forbidden:
+      description: The authenticated caller role does not have permission for this route or is not the resource owner.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 403
+            error: Forbidden
+            code: FORBIDDEN
+            message: The authenticated user does not have permission to perform this operation.
+            path: /api/v1/wallets/3fa85f64-5717-4562-b3fc-2c963f66afa6/top-ups
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    PaymentNotFound:
+      description: No payment exists with the supplied identifier.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 404
+            error: Not Found
+            code: PAYMENT_NOT_FOUND
+            message: The requested payment does not exist.
+            path: /api/v1/payments/5c9d3b7e-8a41-4d0f-9e2b-7a6f1c3d4e55
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    InsufficientBalance:
+      description: The wallet balance is not enough to pay the order. Transaction rolls back cleanly, balance is unchanged, and no blocking record is persisted for `orderId` so retries after a top-up can succeed.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 422
+            error: Unprocessable Content
+            code: INSUFFICIENT_BALANCE
+            message: The wallet balance is not enough to pay the order.
+            path: /api/v1/payments
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    InternalServerError:
+      description: An unexpected internal error occurred.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 500
+            error: Internal Server Error
+            code: INTERNAL_ERROR
+            message: An unexpected error occurred.
+            path: /api/v1/payments
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []

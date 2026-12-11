@@ -1,0 +1,53 @@
+# Filebeat - ships the stdout of every container of this compose project to Elasticsearch.
+# Each line is enriched with Docker metadata (service name), JSON lines are decoded into "app",
+# and the Elasticsearch ingest pipeline "cafeteria-logs" normalises the fields (see setup.sh).
+
+filebeat.inputs:
+  - type: filestream
+    id: cafeteria-containers
+    paths:
+      - /var/lib/docker/containers/*/*.log
+    prospector.scanner.symlinks: true
+    parsers:
+      - container:
+          stream: all
+
+processors:
+  - add_docker_metadata:
+      host: "unix:///var/run/docker.sock"
+  # Only this platform (the VPS also hosts stopped containers of other projects).
+  - drop_event:
+      when:
+        not:
+          equals:
+            container.labels.com_docker_compose_project: "cafeteria-platform"
+  # Do not index the log pipeline itself (avoids feedback loops).
+  - drop_event:
+      when:
+        or:
+          - equals: { container.labels.com_docker_compose_service: "filebeat" }
+          - equals: { container.labels.com_docker_compose_service: "elasticsearch" }
+          - equals: { container.labels.com_docker_compose_service: "kibana" }
+  - decode_json_fields:
+      fields: ["message"]
+      target: "app"
+      max_depth: 4
+      process_array: false
+      overwrite_keys: false
+      add_error_key: false
+  - drop_fields:
+      fields: ["agent", "ecs", "input", "log.offset", "host", "container.image.id"]
+      ignore_missing: true
+
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  username: "filebeat_writer"
+  password: "${FILEBEAT_WRITER_PASSWORD}"
+  index: "logs-cafeteria-platform"
+
+# Index template, ILM policy and pipeline are created by setup.sh with least-privilege users.
+setup.template.enabled: false
+setup.ilm.enabled: false
+
+logging.level: warning
+logging.to_stderr: true

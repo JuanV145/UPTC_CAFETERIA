@@ -1,0 +1,803 @@
+openapi: 3.0.3
+
+info:
+  title: University Cafeteria Menu Service API
+  version: 1.0.0
+  description: |
+    Contract-first REST API for the university cafeteria Menu Service.
+
+    The service owns products, categories, prices, availability, and product
+    retirement. All monetary values are integer amounts expressed in Colombian
+    pesos (COP); floating-point values are never used for prices.
+
+    External requests are authenticated by the API Gateway with a bearer token.
+    After token validation, the gateway forwards the trusted `X-User-ID`,
+    `X-User-Role`, and `X-Correlation-ID` headers to this service. Clients must
+    not send or override trusted identity headers. Supported user roles are
+    `CUSTOMER`, `CAFETERIA`, and `ADMIN`.
+  contact:
+    name: Team A - Menu Service
+
+servers:
+  - url: http://localhost:8080
+    description: Local API Gateway
+  - url: http://localhost:8081
+    description: Local Menu Service
+
+tags:
+  - name: Products
+    description: Product catalog, prices, availability, and retirement operations.
+  - name: Health
+    description: Service readiness information.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /health:
+    get:
+      tags:
+        - Health
+      summary: Check service readiness
+      description: Returns a successful response when the service and its required dependencies are ready.
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: The service is ready.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+              example:
+                status: UP
+                service: menu-service
+                timestamp: '2026-11-18T15:30:00Z'
+        '503':
+          description: The service is running but is not ready to receive traffic.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                timestamp: '2026-11-18T15:30:00Z'
+                status: 503
+                error: Service Unavailable
+                code: SERVICE_NOT_READY
+                message: The Menu Service is not ready.
+                path: /health
+                correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+                details: []
+
+  /api/v1/products:
+    get:
+      tags:
+        - Products
+      summary: List products
+      description: |
+        Returns all non-retired products that match the optional filters.
+        This operation is available to authenticated users with any role and to
+        the Orders Service.
+      operationId: listProducts
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: category
+          in: query
+          required: false
+          description: Return only products in this category.
+          schema:
+            $ref: '#/components/schemas/ProductCategory'
+          example: LUNCH
+        - name: isAvailable
+          in: query
+          required: false
+          description: Return only products with this availability value.
+          schema:
+            type: boolean
+          example: true
+      responses:
+        '200':
+          description: Products were retrieved successfully. An empty array is returned when no products match.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Product'
+              examples:
+                availableLunch:
+                  summary: Available lunch products
+                  value:
+                    - id: 94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+                      name: Executive lunch
+                      description: Main course served with soup, rice, salad, and a drink.
+                      category: LUNCH
+                      price: 12000
+                      isAvailable: true
+                      isRetired: false
+                      createdAt: '2026-11-18T14:00:00Z'
+                      updatedAt: '2026-11-18T14:00:00Z'
+                      retiredAt: null
+                    - id: 54363db5-b4cc-4191-b85f-08ed768d5a2b
+                      name: Natural juice
+                      description: Fresh seasonal fruit juice.
+                      category: DRINK
+                      price: 4000
+                      isAvailable: true
+                      isRetired: false
+                      createdAt: '2026-11-18T14:05:00Z'
+                      updatedAt: '2026-11-18T14:05:00Z'
+                      retiredAt: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    post:
+      tags:
+        - Products
+      summary: Create a product
+      description: Creates a new active product. Only users with the `ADMIN` role may perform this operation.
+      operationId: createProduct
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProductRequest'
+            example:
+              name: Executive lunch
+              description: Main course served with soup, rice, salad, and a drink.
+              category: LUNCH
+              price: 12000
+              isAvailable: true
+      responses:
+        '201':
+          description: The product was created successfully.
+          headers:
+            Location:
+              description: URI of the created product.
+              schema:
+                type: string
+                format: uri-reference
+              example: /api/v1/products/94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/products/{productId}:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+
+    get:
+      tags:
+        - Products
+      summary: Get a product
+      description: |
+        Returns a non-retired product by identifier. This operation is available
+        to authenticated users with any role and to the Orders Service.
+      operationId: getProductById
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The product was retrieved successfully.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+              example:
+                id: 94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+                name: Executive lunch
+                description: Main course served with soup, rice, salad, and a drink.
+                category: LUNCH
+                price: 12000
+                isAvailable: true
+                isRetired: false
+                createdAt: '2026-11-18T14:00:00Z'
+                updatedAt: '2026-11-18T14:00:00Z'
+                retiredAt: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ProductNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    put:
+      tags:
+        - Products
+      summary: Replace a product
+      description: |
+        Replaces all mutable product data. The identifier and audit fields remain
+        unchanged. Only users with the `ADMIN` role may perform this operation.
+      operationId: replaceProduct
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplaceProductRequest'
+            example:
+              name: Vegetarian executive lunch
+              description: Vegetarian main course served with soup, rice, salad, and a drink.
+              category: LUNCH
+              price: 13000
+              isAvailable: true
+      responses:
+        '200':
+          description: The product was replaced successfully.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ProductNotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    delete:
+      tags:
+        - Products
+      summary: Retire a product
+      description: |
+        Logically retires a product. Retired products are excluded from subsequent
+        list and detail responses and cannot be ordered. Historical order data is
+        unaffected. Only users with the `ADMIN` role may perform this operation.
+      operationId: retireProduct
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '204':
+          description: The product was retired successfully. No response body is returned.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ProductNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/products/{productId}/availability:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+
+    patch:
+      tags:
+        - Products
+      summary: Change product availability
+      description: |
+        Marks a product as available or unavailable. Users with the `CAFETERIA`
+        or `ADMIN` role may perform this operation.
+      operationId: updateProductAvailability
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAvailabilityRequest'
+            examples:
+              markUnavailable:
+                summary: Mark a product as unavailable
+                value:
+                  isAvailable: false
+              markAvailable:
+                summary: Mark a product as available
+                value:
+                  isAvailable: true
+      responses:
+        '200':
+          description: Product availability was updated successfully.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ProductNotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 JWT issued by the Authentication Service and validated by the API Gateway.
+
+  parameters:
+    ProductId:
+      name: productId
+      in: path
+      required: true
+      description: Unique product identifier.
+      schema:
+        type: string
+        format: uuid
+      example: 94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: |
+        Optional request correlation identifier. The API Gateway generates one
+        when it is not provided. If the supplied value is not a UUID, the service
+        replaces it with a generated UUID. The effective value is returned in the response.
+      schema:
+        type: string
+      example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+
+  headers:
+    CorrelationId:
+      description: Correlation identifier used to trace the request across services.
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+
+  schemas:
+    ProductCategory:
+      type: string
+      description: Cafeteria product category.
+      enum:
+        - BREAKFAST
+        - LUNCH
+        - DRINK
+        - SNACK
+      example: LUNCH
+
+    Product:
+      type: object
+      description: A product managed by the Menu Service.
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - description
+        - category
+        - price
+        - isAvailable
+        - isRetired
+        - createdAt
+        - updatedAt
+        - retiredAt
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: Unique product identifier.
+          example: 94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: '^(?=[\s\S]*\S)[\s\S]+$'
+          description: Customer-facing product name, trimmed and containing at least one non-whitespace character.
+          example: Executive lunch
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: '^(?=[\s\S]*\S)[\s\S]+$'
+          description: Customer-facing product description, trimmed and containing at least one non-whitespace character.
+          example: Main course served with soup, rice, salad, and a drink.
+        category:
+          $ref: '#/components/schemas/ProductCategory'
+        price:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Unit price as an integer amount in Colombian pesos (COP).
+          example: 12000
+        isAvailable:
+          type: boolean
+          description: Whether the product can currently be ordered.
+          example: true
+        isRetired:
+          type: boolean
+          readOnly: true
+          description: Whether the product has been logically retired from the catalog.
+          example: false
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Date and time when the product was created.
+          example: '2026-11-18T14:00:00Z'
+        updatedAt:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Date and time of the most recent product change.
+          example: '2026-11-18T14:00:00Z'
+        retiredAt:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: Date and time when the product was retired, or null when active.
+          example: null
+
+    CreateProductRequest:
+      type: object
+      description: Data required to create a product.
+      additionalProperties: false
+      required:
+        - name
+        - description
+        - category
+        - price
+        - isAvailable
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: '^(?=[^\u0000]*\S)[^\u0000]+$'
+          description: Product name. Leading and trailing whitespace is removed; at least one non-whitespace character is required and null characters are forbidden.
+          example: Executive lunch
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: '^(?=[^\u0000]*\S)[^\u0000]+$'
+          description: Product description. Leading and trailing whitespace is removed; at least one non-whitespace character is required and null characters are forbidden.
+          example: Main course served with soup, rice, salad, and a drink.
+        category:
+          $ref: '#/components/schemas/ProductCategory'
+        price:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Unit price as an integer amount in Colombian pesos (COP).
+          example: 12000
+        isAvailable:
+          type: boolean
+          example: true
+
+    ReplaceProductRequest:
+      type: object
+      description: Complete set of mutable product data.
+      additionalProperties: false
+      required:
+        - name
+        - description
+        - category
+        - price
+        - isAvailable
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: '^(?=[^\u0000]*\S)[^\u0000]+$'
+          description: Product name. Leading and trailing whitespace is removed; at least one non-whitespace character is required and null characters are forbidden.
+          example: Vegetarian executive lunch
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: '^(?=[^\u0000]*\S)[^\u0000]+$'
+          description: Product description. Leading and trailing whitespace is removed; at least one non-whitespace character is required and null characters are forbidden.
+          example: Vegetarian main course served with soup, rice, salad, and a drink.
+        category:
+          $ref: '#/components/schemas/ProductCategory'
+        price:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Unit price as an integer amount in Colombian pesos (COP).
+          example: 13000
+        isAvailable:
+          type: boolean
+          example: true
+
+    UpdateAvailabilityRequest:
+      type: object
+      description: New product availability value.
+      additionalProperties: false
+      required:
+        - isAvailable
+      properties:
+        isAvailable:
+          type: boolean
+          description: Whether the product can be ordered.
+          example: false
+
+    HealthStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - service
+        - timestamp
+      properties:
+        status:
+          type: string
+          enum:
+            - UP
+          example: UP
+        service:
+          type: string
+          enum:
+            - menu-service
+          example: menu-service
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-11-18T15:30:00Z'
+
+    ErrorDetail:
+      type: object
+      description: Additional information about one invalid input value.
+      additionalProperties: false
+      required:
+        - field
+        - issue
+      properties:
+        field:
+          type: string
+          description: Request field that caused the error.
+          example: price
+        issue:
+          type: string
+          description: Human-readable explanation of the field error.
+          example: Price must be greater than or equal to zero.
+
+    ErrorResponse:
+      type: object
+      description: Common error response returned by the service.
+      additionalProperties: false
+      required:
+        - timestamp
+        - status
+        - error
+        - code
+        - message
+        - path
+        - correlationId
+        - details
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          example: '2026-11-18T15:30:00Z'
+        status:
+          type: integer
+          format: int32
+          minimum: 400
+          maximum: 599
+          example: 400
+        error:
+          type: string
+          description: Standard HTTP error name.
+          example: Bad Request
+        code:
+          type: string
+          pattern: '^[A-Z][A-Z0-9_]*$'
+          description: Stable, machine-readable application error code.
+          example: VALIDATION_ERROR
+        message:
+          type: string
+          description: Human-readable error message intended for API consumers.
+          example: One or more request fields are invalid.
+        path:
+          type: string
+          description: Request path that produced the error.
+          example: /api/v1/products
+        correlationId:
+          type: string
+          format: uuid
+          description: Identifier used to correlate logs across services.
+          example: 8af32b6c-760f-42d3-a120-9c386683ca2e
+        details:
+          type: array
+          description: Field-level errors. The array is empty when the error is not caused by request fields.
+          items:
+            $ref: '#/components/schemas/ErrorDetail'
+
+  responses:
+    BadRequest:
+      description: The request is malformed or contains invalid values.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 400
+            error: Bad Request
+            code: VALIDATION_ERROR
+            message: One or more request fields are invalid.
+            path: /api/v1/products
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details:
+              - field: price
+                issue: Price must be greater than or equal to zero.
+
+    Unauthorized:
+      description: Authentication credentials are missing or invalid.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 401
+            error: Unauthorized
+            code: UNAUTHORIZED
+            message: A valid bearer token is required.
+            path: /api/v1/products
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    Forbidden:
+      description: The authenticated user does not have the required role.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 403
+            error: Forbidden
+            code: FORBIDDEN
+            message: The authenticated user does not have permission to perform this operation.
+            path: /api/v1/products
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    ProductNotFound:
+      description: No active product exists with the supplied identifier.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 404
+            error: Not Found
+            code: PRODUCT_NOT_FOUND
+            message: The requested product does not exist.
+            path: /api/v1/products/94e4c10e-1332-48f9-b50f-d8eeae97d2e0
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    Conflict:
+      description: The requested change conflicts with the current catalog state.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 409
+            error: Conflict
+            code: PRODUCT_ALREADY_EXISTS
+            message: An active product with the same name already exists.
+            path: /api/v1/products
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    UnsupportedMediaType:
+      description: The request content type is not supported by this operation.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 415
+            error: Unsupported Media Type
+            code: UNSUPPORTED_MEDIA_TYPE
+            message: The request content type is not supported.
+            path: /api/v1/products
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []
+
+    InternalServerError:
+      description: An unexpected internal error occurred.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: '2026-11-18T15:30:00Z'
+            status: 500
+            error: Internal Server Error
+            code: INTERNAL_ERROR
+            message: An unexpected error occurred.
+            path: /api/v1/products
+            correlationId: 8af32b6c-760f-42d3-a120-9c386683ca2e
+            details: []

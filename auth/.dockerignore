@@ -1,0 +1,6 @@
+*.md
+.env
+.env.*
+keycloak/
+Dockerfile
+.dockerignore
